@@ -1,22 +1,22 @@
-name: CoinDCX 15m Breakout
+name: Breakout 15m V2
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Data source. mark needs mark.csv and futures.csv in repo"
+        description: "binance_mark = Binance archives. coindcx = CoinDCX only. mark = CSV pair"
         type: choice
-        options: [coindcx, mark, csv, demo]
-        default: "coindcx"
+        options: [binance_mark, binance_proxy, coindcx, mark, csv, demo]
+        default: "binance_mark"
       pair:
-        description: "CoinDCX USDT futures symbol"
+        description: "USDT futures symbol"
         type: string
-        default: "BTC"
+        default: "SKYAI"
       days:
         description: "History in days (1-365)"
         type: string
         default: "30"
       end:
-        description: "Last full IST date YYYY-MM-DD or blank for latest closed 15m"
+        description: "Last full IST date YYYY-MM-DD or blank for archive lag of 2 days or latest CoinDCX bar"
         type: string
         default: ""
       side:
@@ -60,7 +60,7 @@ jobs:
         run: |
           cat > breakout15.py <<'PYTHON'
           """CoinDCX research only. Python 3.10+. Run python breakout15.py or python breakout15.py --test.
-          Environment: MODE=coindcx|mark|csv|demo PAIR=BTC DAYS=30 END=YYYY-MM-DD (inclusive IST)
+          Environment: MODE=binance_mark|binance_proxy|coindcx|mark|csv|demo PAIR=BTC DAYS=30 END=YYYY-MM-DD (inclusive IST)
           SIDE=both|long|short BUFFER=0.0005 (absolute price, blank = strict break)
           POLICY=single|independent NOTIONAL=10000 FEE=0.05 SLIP=0.02 (percent per fill).
           csv reads futures.csv, mark reads futures.csv AND mark.csv, both in current directory.
@@ -88,6 +88,32 @@ jobs:
               return out
           def readfile(path):
               with open(path,encoding='utf-8-sig') as f:return parse(csv.DictReader(f))
+          import io,zipfile,urllib.error
+          def archive(symbol,start,end,kind):
+              data={}
+              for day in range(start//86400,end//86400+1):
+                  if day*86400>=end:break
+                  date=datetime.fromtimestamp(day*86400,timezone.utc).date().isoformat()
+                  url=f'https://data.binance.vision/data/futures/um/daily/{kind}/{symbol}/1m/{symbol}-1m-{date}.zip'
+                  print('Binance USD-M',kind,date,flush=True)
+                  for retry in range(3):
+                      try:
+                          with urllib.request.urlopen(url,timeout=25) as resp:blob=resp.read(5000000)
+                          with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                              files=[i for i in z.infolist() if i.filename.endswith('.csv')]
+                              if len(files)!=1 or files[0].file_size>8000000:raise ValueError('Unexpected archive')
+                              rows=csv.reader(io.StringIO(z.read(files[0]).decode('utf-8-sig')))
+                              bars=parse(dict(zip(('time','open','high','low','close'),r)) for r in rows
+                                         if r and r[0].strip().lower().replace('_','') not in ('opentime','time'))
+                          for t in range(max(start,day*86400),min(end,(day+1)*86400),60):
+                              if t not in bars:raise ValueError(f'Missing minute {stamp(t)} IST')
+                              data[t]=bars[t]
+                          break
+                      except Exception as exc:
+                          if retry==2 or getattr(exc,'code',0) in (403,404,451):
+                              raise RuntimeError(f'{url} failed: {exc}. Check listing dates, try earlier END or use CSV. For missing Mark only, binance_proxy uses traded prices instead.') from exc
+                          time.sleep(2**retry)
+              return data
           def download(pair,start,end):
               out={}
               for a in range(start,end,400*60):
@@ -102,6 +128,7 @@ jobs:
                           out.update({k:v for k,v in chunk.items() if a<=k<b})
                           break
                       except Exception as e:
+                          if getattr(e,'code',0) in (403,451):raise RuntimeError('CoinDCX access denied. Use CoinDCX CSV or explicitly choose binance_mark for a Binance-only test.') from e
                           if i==3:raise RuntimeError(f'{pair} {stamp(a)} download failed. Check pair or use CSV. {e}') from e
                           time.sleep(2**i)
                   time.sleep(.2)
@@ -214,21 +241,26 @@ jobs:
               symbol=get('PAIR','BTC').strip().upper().removeprefix('B-').replace('_','').removesuffix('USDT')
               if not re.fullmatch('[A-Z0-9]{1,24}',symbol):raise ValueError('Use BTC or BTCUSDT')
               pair='B-'+symbol+'_USDT'
-              if mode not in ['coindcx','csv','mark','demo'] or side not in ['both','long','short'] or policy not in ['single','independent']:raise ValueError('Invalid mode, side or policy')
+              if mode not in ['binance_mark','binance_proxy','coindcx','csv','mark','demo'] or side not in ['both','long','short'] or policy not in ['single','independent']:raise ValueError('Invalid mode, side or policy')
               n=float(get('NOTIONAL','10000'));fee=float(get('FEE','0.05'))/100;slip=float(get('SLIP','0.02'))/100
               buf=float(get('BUFFER','').strip() or 0);days=int(get('DAYS','30'))
               if not (0<n<=1e12 and 0<=buf<1e10 and 0<=fee<1 and 0<=slip<1 and 1<=days<=365):raise ValueError('Invalid settings')
               end=get('END','').strip()
+              if not end and mode.startswith('binance_'):
+                  end=(datetime.now(IST).date()-timedelta(days=2)).isoformat()
               end=int((datetime.strptime(end,'%Y-%m-%d').replace(tzinfo=IST)+timedelta(days=1)).timestamp()) if end else int(time.time())//900*900
               if end>time.time():raise ValueError('Choose a completed day or leave END blank')
               start=end-days*86400
               if mode=='demo':
                   start=0;end=1800;f=demo();buf=1;pair='SYNTHETIC'
+              elif mode.startswith('binance_'):
+                  pair=symbol+'USDT'
+                  f=archive(pair,start-900,end,'klines')
               elif mode=='coindcx':f=download(pair,start-900,end)
               else:f=readfile('futures.csv')
-              m=readfile('mark.csv') if mode=='mark' else f
+              m=archive(pair,start-900,end,'markPriceKlines') if mode=='binance_mark' else readfile('mark.csv') if mode=='mark' else f
               trades,signals,stats=back(f,m,start,end,side,buf,policy,n,fee,slip)
-              summary=dict(source=mode,pair=pair,trigger_data='Mark CSV' if mode=='mark' else 'Futures OHLC proxy' if mode!='demo' else 'SYNTHETIC',
+              summary=dict(source=mode,pair=pair,trigger_data='Binance USD-M Mark OHLC' if mode=='binance_mark' else 'Mark CSV' if mode=='mark' else 'Futures OHLC proxy' if mode!='demo' else 'SYNTHETIC',
                   start_IST=stamp(start),end_exclusive_IST=stamp(end),policy=policy,side=side,buffer=buf,notional_INR=n,fee_pct=fee*100,slip_pct=slip*100,**stats)
               dest=Path('results');dest.mkdir(exist_ok=True)
               for name,rows in [('summary',[summary]),('trades',trades),('signals',signals)]:
@@ -236,7 +268,7 @@ jobs:
                       w=csv.DictWriter(fp,fieldnames=list(rows[0]) if rows else ['entry_time','side','result','net'])
                       w.writeheader();w.writerows(rows)
               print(json.dumps(summary,indent=2))
-              report='## 15m breakout | '+pair+' | '+summary['trigger_data']+'\n\n| Metric | Value |\n|---|---|\n'+''.join(f'| {k} | {v} |\n' for k,v in summary.items())
+              report='## 15m breakout | '+mode+' | '+pair+' | '+summary['trigger_data']+'\n\n| Metric | Value |\n|---|---|\n'+''.join(f'| {k} | {v} |\n' for k,v in summary.items())
               report+='\n'+HELP
               (dest/'report.md').write_text(report,encoding='utf8')
               if get('GITHUB_STEP_SUMMARY'):
@@ -249,7 +281,13 @@ jobs:
           No initial stop. No funding, liquidation, taxes, lot rounding, FX variation, latency or depth model. Losses can exceed margin. This is research only."""
           if __name__=='__main__':
               if '--test' in sys.argv:test()
-              else:main()
+              else:
+                  try:main()
+                  except Exception as exc:
+                      print('::error::'+str(exc))
+                      if os.getenv('GITHUB_STEP_SUMMARY'):
+                          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as fp:fp.write('### No backtest result — '+os.getenv('MODE','')+'\n\n'+str(exc))
+                      raise SystemExit(1)
           PYTHON
           python3 -I breakout15.py --test
       - name: Backtest
