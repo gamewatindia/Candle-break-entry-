@@ -1,10 +1,10 @@
-name: Breakout 15m V9 Walk Forward
+name: Breakout 15m V10 Net Walk Forward
 on:
   workflow_dispatch:
     inputs:
       pair:
         description: 'USDT pairs, comma separated (up to 30)'
-        default: 'BTC,ETH,SOL,XRP,BNB'
+        default: 'BTC,ETH,SOL,XRP,BNB,DOGE,ADA,LINK,AVAX,LTC,TRX,BCH,DOT,NEAR,UNI,ATOM,ETC,FIL,AAVE,SUI'
         type: string
       days:
         description: 'Total days up to 365, greater than training days'
@@ -15,7 +15,7 @@ on:
         type: string
         default: ''
       train:
-        description: 'Rolling training days, at least 30 and below total days'
+        description: 'Rolling training days, at least 60 and below total days'
         type: number
         default: 180
       test_days:
@@ -35,6 +35,14 @@ on:
         type: choice
         options: [binance_mark, binance_proxy, demo]
         default: binance_mark
+      maker:
+        description: 'Maker entry fee percent before GST'
+        type: string
+        default: '0.016'
+      offset:
+        description: 'Limit offset percent from next open'
+        type: string
+        default: '0.05'
       fee:
         description: 'Taker fee percent before 18% GST'
         type: string
@@ -55,6 +63,8 @@ env:
   MODE: ${{ inputs.mode }}
   MARGIN: ${{ inputs.margin }}
   FEE: ${{ inputs.fee }}
+  MAKER: ${{ inputs.maker }}
+  OFFSET: ${{ inputs.offset }}
   SLIP: ${{ inputs.slip }}
 jobs:
   plan:
@@ -343,10 +353,10 @@ jobs:
                   for k in range(start,start+900,60):f[k]=(100,100,98,98,20)
                   for k in range(start+900,start+1800,60):f[k]=(98,100,97,99,10)
                   f[start+1800]=(99,99,98.5,98.6,10);f[start+1860]=(98.6,98.6,93,93,10)
-                  for i in (1,2):
+                  for i in (0,1,2):
                       t=start+i*86400+1800
-                      f[t]=(100,100,100,100,10)
-                      f[t+60]=(100,100,94,94,10) if i==1 else (100,103,100,103,10)
+                      f[t]=(100,100.1,99.9,100,10)
+                      f[t+60]=(100,100,94,94,10) if i!=2 else (100,103,100,103,10)
                   m=f
               elif mode.startswith('binance'):
                   with pool.ThreadPoolExecutor(max_workers=2) as workers:
@@ -365,510 +375,4 @@ jobs:
               daily=supertrend(f,warm,end,86400)
               hits=[(*r,daily[r[0]//86400*86400]) for r in candidates(f,m,first)]
               if mode=='demo':
-                  hits=[(start+i*86400+1800,-1,100,2,98,99,(30,0.5,2),-1) for i in range(days)]
-              return hits,rates,status,supertrend(f,first,end,3600) if symbol=="BTC" else {}
-          @lru_cache(64)
-          def mapping(sym):
-              with (tmp/sym).open('rb') as fp:return mmap.mmap(fp.fileno(),0,access=mmap.ACCESS_READ)
-          def bar(sym,t):return BAR.unpack_from(mapping(sym),(t-start)//60*BAR.size)
-          def save(name,rows):
-              if not rows:return
-              with (dest/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as fp:
-                  w=csv.DictWriter(fp,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
-          def simulate(sl,events,rates,limit,reader,plan,finish,ledger=None):
-              triple=plan=='partial'
-              cash=peak=dd=low=0.;active=[];closed=[];maxopen=blocked=0
-              def exitpart(p,price,reason):
-                  nonlocal cash
-                  d=p['d'];frac=0.30 if reason=='TP1' else .40 if reason=='TP2' else p['left']
-                  x=price*(1-d*slip);amt=notional*frac
-                  profit=amt*d*(x/p['entry']-1)
-                  cost=amt*fee*x/p['entry']
-                  if reason=='LIQ':
-                      profit=-margin*frac;cost=0;x=p['liq']
-                  if ledger is not None:ledger.append((t,profit,cost,0))
-                  p['gross']+=profit;p['fees']+=cost;cash+=profit-cost;p['left']=round(p['left']-frac,8)
-                  if reason=='TP1':p.update(tp1_time=stamp(t),tp1_fill=x)
-                  if reason=='TP2':p.update(tp2_time=stamp(t),tp2_fill=x)
-                  if p['left']==0:
-                      p.update(closed_epoch=t,exit_time=stamp(t),exit_fill=x,result=reason,net=p['gross']-p['fees']+p['funding'])
-                      active.remove(p);closed.append(p)
-              if not events:return [],dict(max_open=0,blocked=0,DD_INR=0.)
-              def minutes():
-                  times=iter(sorted(events))
-                  nxt=next(times,finish)
-                  t=nxt
-          PYTHON
-      - name: Engine 5
-        run: |
-          cat >> fast.py <<'PYTHON'
-                  while t<finish:
-                      if t==nxt:nxt=next(times,finish)
-                      yield t
-                      t=t+60 if active else nxt
-              for t in minutes():
-                  for sym,d,level in events.get(t,()):
-                      if len(active)>=limit:blocked+=1;continue
-                      o,h,l,c,*_=reader(sym,t)
-                      raw=o
-                      e=raw*(1+d*slip)
-                      active.append(dict(pair=sym,sl_pct=sl,breakout_open=stamp(t-1800),retest_open=stamp(t-900),plan=plan,entry_time=stamp(t),epoch=t,open_price=o,d=d,trigger=level,entry=e,entry_gap_pct=round(100*d*(e/level-1),6),
-                          initial_stop=e*(1-d*sl/100),liq=e*(1-d/leverage)/(1-d*mmr),
-                          tp1=e*(1+d*.015) if triple else '',tp2=e*(1+d*.03) if triple else '',tp3=e*(1+d*.05) if triple else '',
-                          target=e*(1+d*(sl*float(plan[2:])/100)) if not triple else '',tp1_time='',tp1_fill='',tp2_time='',tp2_fill='',left=1.,
-                          gross=0.,fees=notional*fee,funding=0.,ambiguous=False))
-                      if ledger is not None:ledger.append((t,0,notional*fee,0))
-                      cash-=notional*fee
-                  maxopen=max(maxopen,len(active));unreal=0
-                  for p in active[:]:
-                      sym=p['pair'];d=p['d'];e=p['entry']
-                      o,h,l,c,mo,mh,ml,mc=reader(sym,t)
-                      new=p['epoch']==t
-                      if not new:
-                          payment=-d*notional*p['left']*mo/e*rates[sym].get(t,0)
-                          if ledger is not None and payment:ledger.append((t,0,0,payment))
-                          cash+=payment;p['funding']+=payment
-                      a=p['tp1'];b=p['tp2'];fav,bad=(h,l) if d==1 else (l,h)
-                      markbad=ml if d==1 else mh
-                      if d*(mo-p['liq'])<=0:
-                          exitpart(p,p['liq'],'LIQ');continue
-                      if not triple:
-                          stop=p['initial_stop'];take=p['target']
-                          hit=d*(bad-stop)<=0
-                          if not new and d*(o-take)>=0:exitpart(p,take,'TARGET');continue
-                          if d*(markbad-p['liq'])<=0 and (not hit or d*(o-p['liq'])<=0):
-                              p['ambiguous']=True;exitpart(p,p['liq'],'LIQ');continue
-                          if hit:
-                              p['ambiguous']=d*(fav-take)>=0
-                              exitpart(p,o if not new and d*(o-stop)<0 else stop,'SL');continue
-                          if d*(fav-take)>=0:exitpart(p,take,'TARGET');continue
-                          if t==finish-60:exitpart(p,c,'END');continue
-                          unreal+=notional*d*(mc/e-1)
-                          continue
-                      def advance(price):
-                          if p['left']==1 and d*(price-a)>=0:exitpart(p,a,'TP1')
-                          if not p['tp2_time'] and d*(price-b)>=0:exitpart(p,b,'TP2')
-                          if triple and d*(price-p['tp3'])>=0:exitpart(p,p['tp3'],'TP3')
-                      if not new:
-                          advance(o)
-                          if not p['left']:continue
-                      part=p['left']<1
-                      stop=e if part else p['initial_stop']
-                      threshold=p['tp3'] if p['tp2_time'] else b if part else a
-                      hit=d*(bad-stop)<=0
-                      if d*(markbad-p['liq'])<=0 and (not hit or d*(stop-p['liq'])<=0 or d*(o-p['liq'])<=0):
-                          p['ambiguous']=hit or new or d*(fav-threshold)>=0
-                          exitpart(p,p['liq'],'LIQ');continue
-                      if hit:
-                          p['ambiguous']=d*(fav-threshold)>=0
-                          exitpart(p,o if not new and d*(o-stop)<0 else stop,'BE' if part else 'SL');continue
-                      if not part and d*(fav-a)>=0 and d*(bad-e)<=0:
-                          exitpart(p,a,'TP1');p['ambiguous']=True;exitpart(p,e,'BE');continue
-                      advance(fav)
-                      if not p['left']:continue
-                      if t==finish-60:exitpart(p,c,'END');continue
-                      unreal+=notional*p['left']*d*(mc/e-1)
-                  eq=cash+unreal;low=min(low,eq);peak=max(peak,eq);dd=max(dd,peak-eq)
-              assert maxopen<=limit and math.isclose(cash,sum(p['net'] for p in closed),abs_tol=.0001,rel_tol=1e-8)
-              return closed,dict(max_open=maxopen,blocked=blocked,DD_INR=dd,low=low,high=peak)
-          def metrics(sl,rows):
-              cnt=collections.Counter(p['result'] for p in rows)
-              wins=sum(p['net']>0 for p in rows)
-              return dict(sl_pct=sl,trades=len(rows),wins=wins,win_pct=round(wins*100/len(rows),2) if rows else '',
-                  TP1=sum(bool(p['tp1_time']) for p in rows),TP2=sum(bool(p['tp2_time']) for p in rows),TP3=cnt['TP3'],TARGET=cnt['TARGET'],BE=cnt['BE'],SL=cnt['SL'],LIQ=cnt['LIQ'],END=cnt['END'],
-                  ambiguous=sum(p['ambiguous'] for p in rows),**{k+'_INR':round(sum(p[k] for p in rows),2) for k in ['gross','fees','funding','net']})
-          def settle(gross,fees,funding):
-              net=gross-fees+funding
-              refund=min(fees/1.18,30000.) if net>1e-8 else 0.
-              return net,refund,net+refund
-
-          PYTHON
-      - name: Engine 6
-        run: |
-          cat >> fast.py <<'PYTHON'
-          def account(lo,hi,ledger):
-              book={stamp(k)[:7]:[0.,0.,0.] for k in range(lo,hi,86400)}
-              for t,g,c,f in ledger:
-                  b=book[stamp(t)[:7]]
-                  b[0]+=g;b[1]+=c;b[2]+=f
-              out=[]
-              for key,(g,c,f) in book.items():
-                  m=datetime.strptime(key,'%Y-%m').replace(tzinfo=IST)
-                  full=lo<=m.timestamp() and hi>=(m+timedelta(days=32)).replace(day=1).timestamp()
-                  n,r,a=settle(g,c,f)
-                  out.append(dict(month=key,full_month=full,gross=g,fee_ex_GST=c/1.18,GST=c-c/1.18,funding=f,before=n,rebate=r,after=a))
-              return out
-
-          def rounded(row):
-              return {k:round(v,2) if isinstance(v,float) else v for k,v in row.items()}
-
-          CACHE=Path('market-cache')
-          def fetch(url,timeout=25):
-              # Cache only complete readable public archives. Current funding API is never cached.
-              path=CACHE/('_'.join(url.split('/um/')[-1].split('/')))
-              if path.exists():
-                  try:
-                      blob=path.read_bytes()
-                      with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                          if z.testzip() is None:return blob
-                  except (OSError,zipfile.BadZipFile):pass
-                  path.unlink(missing_ok=True)
-              for attempt in range(3):
-                  try:
-                      with urllib.request.urlopen(url,timeout=timeout) as response:blob=response.read(16000000)
-                      with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                          if len(z.infolist())!=1 or z.infolist()[0].file_size>20000000 or z.testzip() is not None:raise ValueError('Invalid market data')
-                      CACHE.mkdir(exist_ok=True)
-                      path.with_suffix('.tmp').write_bytes(blob)
-                      path.with_suffix('.tmp').replace(path)
-                      return blob
-                  except Exception as exc:
-                      if attempt==2 or getattr(exc,'code',0) in (403,404,451):raise
-                      time.sleep(2**attempt)
-
-          def universe():
-              raw=os.getenv('PAIR','BTC,ETH,SOL,XRP,BNB')
-              if not re.fullmatch(r'[A-Za-z0-9_, /-]+',raw) or raw.strip().upper()=='ALL':raise ValueError('Enter 1 to 30 symbols')
-              symbols=select(raw,mode)[0]
-              if len(symbols)>30:raise ValueError('At most 30 traded symbols')
-              return symbols
-
-          def stage():
-              syms=universe()
-              names=list(dict.fromkeys(['BTC']+syms))
-              if '--plan' in sys.argv:
-                  with open(os.environ['GITHUB_OUTPUT'],'a') as fh:
-                      print('symbols='+json.dumps(names,separators=(',',':')),file=fh)
-                      print('until='+str(end),file=fh)
-                  return
-              if '--prepare' in sys.argv:
-                  s=os.environ['SYMBOL']
-                  if s not in names:raise ValueError(s)
-                  sym=s+'USDT'
-                  CACHE.mkdir(exist_ok=True)
-                  ready=CACHE/'ready.json'
-                  data=CACHE/sym
-                  key=[s,start,end,mode,buffer]
-                  import shutil,hashlib
-                  def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
-                  if ready.exists() and data.exists():
-                      info=json.loads(ready.read_text())
-                      if info['key']==key and info['digest']==digest(data):
-                          print('Prepared candles cache hit',s)
-                          if 'missing' in info['src'] or 'API' in info['src']:
-                              info['rt'],info['src']=funding(sym,start,end,mode)
-                          shutil.copyfile(data,tmp/sym)
-                          (tmp/(sym+'.json')).write_text(json.dumps(info))
-                          return
-                  hits,rt,src,trend=prepare(s)
-                  info=dict(key=key,hits=hits,rt=rt,src=src,trend=trend,digest=digest(tmp/sym))
-                  shutil.copyfile(tmp/sym,data)
-                  ready.write_text(json.dumps(info))
-                  shutil.copyfile(ready,tmp/(sym+'.json'))
-                  print('Prepared',sym,len(hits),'signals',src)
-          PYTHON
-      - name: Engine 7
-        run: |
-          cat >> fast.py <<'PYTHON'
-                  return
-              run()
-
-          def loadpart(s):
-              import hashlib
-              sym=s+'USDT'
-              info=json.loads((tmp/(sym+'.json')).read_text())
-              data=tmp/sym
-              if info['key']!=[s,start,end,mode,buffer] or data.stat().st_size!=(end-start)//60*BAR.size or hashlib.sha256(data.read_bytes()).hexdigest()!=info['digest']:
-                  raise ValueError('Mismatched data for '+sym)
-              return info['hits'],{int(t):v for t,v in info['rt'].items()},info['src'],{int(t):v for t,v in info['trend'].items()}
-
-          def run():
-              global raw,rates,periods
-              symbols=universe()
-              raw=[];rates={};coverage=[];btc={}
-              for s in dict.fromkeys(['BTC']+symbols):
-                  sym=s+'USDT'
-                  print('Preparing',sym,flush=True)
-                  try:
-                      hits,rt,src,trend=loadpart(s)
-                      if s=='BTC':btc=trend
-                      if s in symbols:
-                          rates[sym]=rt
-                          for t,d,level,v,bc,rc,stats,daily in hits:
-                              b=-1 if mode=='demo' else btc[t//3600*3600]
-                              raw.append(dict(pair=sym,epoch=t,entry_time=stamp(t),d=d,level=level,volume_ratio=v,
-                                  breakout_close=bc,retest_close=rc,ADX=stats[0],ATR_pct=stats[1],BBW_pct=stats[2],
-                                  daily=daily,BTC_1h=b,accepted=passes(d,stats,b)))
-                      coverage.append(dict(pair=sym,status='ok' if s in symbols else 'reference',signals=len(hits),funding=src,rates=len(rt)))
-                  except Exception as exc:
-                      coverage.append(dict(pair=sym,status=str(exc)[:400],signals='',funding='',rates=0))
-                      save('coverage',coverage)
-                      raise
-                  save('coverage',coverage)
-              raw.sort(key=lambda x:(x['epoch'],x['pair']))
-              save('signals',raw)
-              walk()
-
-          import itertools
-          DAY=86400
-          def config(q):
-              return dict(zip(('SL_pct','RR','ADX_min','ATR_range_pct','daily_required','pause_hours','session_IST'),q))
-
-          def grid():
-              return itertools.product((.5,.75,1,1.5),(1.5,2,2.5,3),(20,25,30,35),('0.3+','0.3-0.6','0.6+'),(False,True),(0,6),('all','00-08','08-16','16-24'))
-
-          def allow(r,q):
-              sl,rr,adx,atr,daily,pause,hours=q
-              return (r['d']==-1 and r['accepted'] and r['ADX']>=adx and
-                  (not daily or r['daily']==-1) and
-                  (atr=='0.3+' or (r['ATR_pct']<.6)==(atr=='0.3-0.6')) and
-                  (hours=='all' or int(r['entry_time'][11:13])//8==int(hours[:2])//8))
-
-          @lru_cache(None)
-          def outcome(i,sl,rr,finish):
-              r=raw[i];t=r['epoch'];sym=r['pair'];ledger=[]
-              rows,info=simulate(sl,{t:[(sym,-1,r['level'])]},rates,1,bar,'RR'+str(rr),finish,ledger)
-              return rows[0],info,ledger
-
-          def replay(ids,q,finish):
-              cash=peak=dd=0.;streak=0;ready=0;rows=[];ledger=[]
-              if q:
-                  for i in ids:
-                      r=raw[i];t=r['epoch']
-                      if t<ready or not allow(r,q):continue
-                      x,path,events=outcome(i,q[0],q[1],finish)
-                      ready=x['closed_epoch']+60
-                      streak=streak+1 if x['result']=='SL' else 0
-                      if streak==2 and q[5]:
-                          ready+=q[5]*3600;streak=0
-                      rows.append(x);ledger.extend(events)
-                      dd=max(dd,path['DD_INR'],peak-cash-path['low'])
-                      peak=max(peak,cash+path['high']);cash+=x['net']
-              return rows,ledger,(cash,peak,dd)
-
-          def stats(rows,dd):
-              gain=sum(max(0,x['net']) for x in rows)
-              loss=sum(max(0,-x['net']) for x in rows)
-              return rounded(dict(trades=len(rows),win_pct=100*sum(x['net']>0 for x in rows)/len(rows) if rows else '',
-          PYTHON
-      - name: Engine 8
-        run: |
-          cat >> fast.py <<'PYTHON'
-                  net=gain-loss,PF=gain/loss if loss else ('inf' if gain else ''),DD=dd,ambiguous=sum(x['ambiguous'] for x in rows)))
-
-          def train(bounds):
-              lo,hi=bounds
-              ids=[i for i,r in enumerate(raw) if lo<=r['epoch']<hi and r['accepted'] and r['d']==-1]
-              ranked=[]
-              for q in grid():
-                  rows,_,(net,_,dd)=replay(ids,q,hi)
-                  ok=len(rows)>=minimum and net>0
-                  score=net/max(dd,margin*.1) if ok else 0
-                  ranked.append((score,q,stats(rows,dd)))
-              ranked.sort(key=lambda x:-x[0])
-              outcome.cache_clear()
-              return (ranked[0][1] if ranked[0][0]>0 else None),[dict(**config(q),**s,score=round(v,6),eligible=v>0) for v,q,s in ranked]
-
-          def walk():
-              import multiprocessing
-              folds=[]
-              t=start+train_days*DAY
-              while t<end:
-                  hi=min(t+test_days*DAY,end)
-                  if end-hi<test_days*DAY/2:hi=end
-                  folds.append((t-train_days*DAY,t,hi));t=hi
-              assert folds
-              with multiprocessing.get_context('fork').Pool(min(4,len(folds),os.cpu_count() or 1)) as workers:
-                  chosen=workers.map(train,[(l,m) for l,m,h in folds])
-              refs={f'RR{rr}':(1,rr,20,'0.3+',False,0,'all') for rr in (2,3)}
-              trainlog=[];log=[];overall=[];monthly=[];hours=[]
-              for j,(q,records) in enumerate(chosen):
-                  trainlog.extend(dict(fold=j+1,**r) for r in records)
-              save('training_grid',trainlog)
-              for name in ['V9','RR2','RR3']:
-                  rows=[];ledger=[];cash=peak=dd=0.
-                  for j,(lo,t,hi) in enumerate(folds):
-                      q=refs.get(name,chosen[j][0])
-                      ids=[i for i,r in enumerate(raw) if t<=r['epoch']<hi]
-                      part,events,(_,_,local)=replay(ids,q,hi)
-                      log.append(dict(model=name,fold=j+1,train_start=stamp(lo),test_start=stamp(t),end_exclusive=stamp(hi),
-                          status='active' if q else 'skip',**config(q or ('',)*7),**stats(part,local)))
-                      for x in part:
-                          i=next(i for i in ids if raw[i]['epoch']==x['epoch'] and raw[i]['pair']==x['pair'])
-                          _,path,_=outcome(i,q[0],q[1],hi)
-                          dd=max(dd,path['DD_INR'],peak-cash-path['low'])
-                          peak=max(peak,cash+path['high']);cash+=x['net']
-                          rows.append(dict(fold=j+1,**x))
-                      ledger.extend(events)
-                  ms=account(folds[0][1],end,ledger)
-                  assert abs(sum(r['before'] for r in ms)-cash)<1e-5
-                  full=[r for r in ms if r['full_month']]
-                  overall.append(rounded(dict(model=name,**stats(rows,dd),rebate=sum(r['rebate'] for r in ms),after=sum(r['after'] for r in ms),
-                       full_months=len(full),positive=sum(r['before']>0 for r in full),
-                       **{f'{field}_{goal}':sum(r[field]>=goal for r in full) for field in ('before','after') for goal in (1000,2000)})))
-                  monthly.extend(rounded(dict(model=name,**r)) for r in ms)
-                  for h in range(24):
-                      group=[r for r in rows if int(r['entry_time'][11:13])==h]
-                      hours.append(dict(model=name,hour_IST=h,trades=len(group),net=round(sum(r['net'] for r in group),2)))
-                  save(name+'_test_trades',rows)
-              save('comparison',overall);save('monthly',monthly);save('walk_forward',log);save('hours',hours)
-              lines=['# V9 short | walk-forward',f'{mode} • {universe()} • test {stamp(folds[0][1])} to {stamp(end)} exclusive IST',
-                 f'One slot, INR {margin} x10. Fee {100*fee/1.18:.4f}% + 18% GST. Slippage {100*slip:.4f}% per fill.',
-                 f'Each fold uses {train_days} prior days. Fixed controls use V8 filtered short entries. All positions close at fold boundaries. Cooldown resets.',
-                 f'V9 maximizes training net / max(mark drawdown, 10% of margin) with at least {minimum} trades and positive net before rebate, else stays flat.',
-                 'Closed bars only. Daily = coin UTC Supertrend 10/3. BTC 1h alignment, 1h/4h coin alignment, BB width >=1%, ATR >=0.3%.',
-                 'ATR upper bound is exclusive. Optional six-hour pause starts after two consecutive stops. Equal-time signals use alphabetical symbol order.',
-                 'Net, PF and minute mark DD exclude refunds. Monthly rebate assumes eligible positive net, INR 30000 ceiling, GST excluded. Incomplete months provisional.',
-                 'Binance proxy. Missing funding counted as zero, see coverage.csv. No wallet constraint. Training grid is in-sample. Previously inspected history is not independent validation.',
-                 '', '|Test|Trades|Net INR|After rebate|DD|PF|Positive / full|Net >=1000|Net >=2000|','|---|---|---|---|---|---|---|---|---|']
-              for x in overall:lines.append('|{model}|{trades}|{net}|{after}|{DD}|{PF}|{positive}/{full_months}|{before_1000}|{before_2000}|'.format(**x))
-              (dest/'report.md').write_text('\n'.join(lines)+'\n')
-          def test():
-              global start,end,fee,slip
-              start=0;end=900;fee=slip=0.
-              assert setup(100,99,101,102,100,101,1.5,1,1,0)==(1,100)
-              assert setup(100,99,98,99,97,98,1.5,-1,-1,0)==(-1,99)
-              for args in [(101,102,100.1,101,2,1,1),(101,102,100,99,2,1,1),(100,101,99,101,2,1,1),(101,102,99,101,1.49,1,1),(101,102,99,101,2,1,-1)]:
-                  assert not setup(100,99,*args,0)
-              def trial(plan,d,bars):
-                  read=lambda sym,t:bars.get(t,(100.,)*4)*2
-                  return simulate(1,{0:[('A',d,100)]},{'A':{}},1,read,plan,end)[0][0]
-              for d in (1,-1):
-          PYTHON
-      - name: Engine 9
-        run: |
-          cat >> fast.py <<'PYTHON'
-                  for plan,goal in [('partial',315),('RR2',200),('RR3',300)]:
-                      r=trial(plan,d,{60:(101,106,100.5,105) if d==1 else (99,99.5,94,95)})
-                      assert round(r['net'])==goal and r['left']==0
-                      assert round(trial(plan,d,{60:(100,102,98,100)})['net'])==-100
-              assert round(trial('partial',1,{60:(101,102,100,101)})['net'])==45
-              assert round(trial('partial',1,{60:(101,103.1,100.5,103),120:(101,101,99,99)})['net'])==165
-              assert trial('RR2',1,{60:(100,101.8,100,101),120:(100,100,98,99)})['result']=='SL'
-              assert trial('RR3',1,{60:(80,90,78,85)})['result']=='LIQ'
-              for k in range(1,11):
-                  rows,info=simulate(1,{0:[(str(i),1,100) for i in range(12)]},{str(i):{60:.001} for i in range(12)},k,lambda s,t:(100,)*8,'partial',end)
-                  assert len(rows)==info['max_open']==k and info['blocked']==12-k and rows[0]['net']==-10
-              print('Signal, risk, fee-free target, funding and cap tests passed')
-          if __name__=='__main__':
-              get=os.getenv;mode=get('MODE','binance_mark');side=get('SIDE','compare')
-              directions=['both','long','short'] if side=='compare' else [side]
-              limits=list(dict.fromkeys(int(x) for x in get('CAPS','1,3,5,10').split(',')))
-              if not all(1<=k<=10 for k in limits):raise ValueError('Caps must be 1 to 10')
-              thresholds={1:[20,.3,1],-1:[20,.3,1]}
-              cap=limits[0];margin=float(get('MARGIN','1000'));leverage=10;mmr=.005
-              notional=margin*leverage;fee=float(get('FEE','0.04'))*1.18/100;slip=float(get('SLIP','0.02'))/100
-              buffer=float(get('BUFFER','0') or 0);days=int(get('DAYS','365'))
-              if not (1<=cap<=10 and 0<margin<=1e10 and 0<=buffer<1e10 and 0<=fee<1 and 0<=slip<1 and 1<=days<=365):raise ValueError('Invalid inputs')
-              if '--test' in sys.argv:
-                  margin=1000;notional=10000;test()
-                  assert settle(100,118,0)[1]==0 and settle(118,118,0)[1]==0
-                  assert round(settle(200,118,0)[1])==100 and settle(50000,40000,0)[1]==30000
-                  thresholds={1:[20,0.3,1],-1:[25,.4,1]}
-                  assert passes(1,[21,.3,1],1) and not passes(-1,[21,.3,1],-1) and not passes(1,[25,1,2],-1)
-                  end=900*50
-                  z=indicators({t:(1+t//900,)*4 for t in range(0,end,60)},0)
-                  assert round(z[end][0])==100 and abs(z[end][1]-2)<1e-8
-                  assert len(list(grid()))==3072
-                  raw=[dict(pair='A',epoch=i*900,d=-1,accepted=True,ATR_pct=.4,ADX=25,daily=-1,entry_time=stamp(i*900),level=100) for i in (0,1,2,26)]
-                  rates={'A':{}}
-                  def bar(sym,t):
-                      assert t<25000
-                      return (100,102,100,101)*2
-                  q=(1,2,20,'0.3+',True,6,'all')
-                  trades,_,_=replay(range(4),q,25000)
-                  assert [x['epoch'] for x in trades]==[0,900,23400]
-                  assert not allow(raw[0],(1,2,30,'0.3+',True,0,'all'))
-                  assert not allow(raw[0],(1,2,20,'0.6+',True,0,'all'))
-                  assert not allow(dict(raw[0],daily=1),q)
-                  assert abs(outcome(0,.75,2.5,25000)[0]['target']-98.125)<1e-6
-                  def bar(sym,t):
-                      assert t<120
-                      return (100,)*8
-                  assert outcome(0,1,2,120)[0]['result']=='END'
-                  print('V9 grid, filter, cooldown, target and cutoff tests passed')
-                  sys.exit()
-              end=get('END','').strip()
-              if not end and mode.startswith('binance_'):end=(datetime.now(IST).date()-timedelta(days=2)).isoformat()
-              end=int((datetime.strptime(end,'%Y-%m-%d').replace(tzinfo=IST)+timedelta(days=1)).timestamp()) if end else int(time.time())//900*900
-              if end>time.time():raise ValueError('Use a completed IST day')
-              train_days=int(get('TRAIN','180'));test_days=int(get('TEST_DAYS','60'));minimum=int(get('MINIMUM','30'))
-              if mode=='demo':days=3;train_days=test_days=minimum=1
-              elif not (30<=train_days<days and 14<=test_days<=180 and 1<=minimum<=10000):raise ValueError('Require 30 <= training days < total days, test 14..180, minimum trades 1..10000')
-              start=end-days*86400
-              dest=Path('results');dest.mkdir(exist_ok=True)
-              if get('UNTIL'):
-                  end=int(get('UNTIL'))
-                  start=end-days*86400
-              tmp=Path('prepared');tmp.mkdir(exist_ok=True)
-              try:stage()
-              finally:mapping.cache_clear()
-          PYTHON
-      - id: list
-        run: |
-          python3 -I fast.py --test
-          python3 -I fast.py --plan
-      - uses: actions/upload-artifact@v7
-        with:
-          name: engine-fast
-          path: fast.py
-          retention-days: 1
-          overwrite: true
-  candles:
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        symbol: ${{ fromJSON(needs.plan.outputs.symbols) }}
-    env:
-      SYMBOL: ${{ matrix.symbol }}
-      UNTIL: ${{ needs.plan.outputs.until }}
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: engine-fast
-      - uses: actions/cache@v5
-        if: inputs.mode != 'demo'
-        with:
-          path: market-cache
-          key: b9w1-${{ matrix.symbol }}-${{ inputs.mode }}-${{ needs.plan.outputs.until }}-${{ inputs.days }}
-          restore-keys: |
-            b9w1-${{ matrix.symbol }}-${{ inputs.mode }}-
-      - name: Prepare candles and closed signals
-        run: python3 -I fast.py --prepare
-      - uses: actions/upload-artifact@v7
-        with:
-          name: candles-${{ matrix.symbol }}
-          path: prepared/
-          if-no-files-found: error
-          compression-level: 1
-          retention-days: 1
-          overwrite: true
-  portfolio:
-    needs: [plan, candles]
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    env:
-      UNTIL: ${{ needs.plan.outputs.until }}
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: engine-fast
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: candles-*
-          path: prepared/
-          merge-multiple: true
-      - name: Compare portfolio settings
-        run: |
-          python3 -I fast.py --combine
-          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: breakout-15m-v9-RESULT
-          path: results/
-          if-no-files-found: error
-          overwrite: true
+                  hits=[(start+i*86400+1800,-
