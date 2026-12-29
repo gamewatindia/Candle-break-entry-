@@ -1,61 +1,55 @@
-name: Breakout 15m V7
+name: Breakout 15m V8
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: "binance_mark = Binance archives. coindcx = CoinDCX only. mark = CSV pair"
-        type: choice
-        options: [binance_mark, binance_proxy, coindcx, mark, csv, demo]
-        default: "binance_mark"
       pair:
-        description: "ALL or BTC,ETH,SKYAI or SKYAIUSDT. CSV and demo take one symbol."
+        description: 'USDT pairs, comma separated (up to 30)'
+        default: 'BTC,ETH,SOL,XRP,BNB'
         type: string
-        default: "DOGE"
       days:
-        description: "Days (1-365). Runs 3 exits per direction. First 2/3, final 1/3 and continuous"
-        type: string
-        default: "270"
+        description: 'Days from 1 to 365'
+        type: number
+        default: 365
       end:
-        description: "Last full IST date YYYY-MM-DD or blank for archive lag of 2 days or latest CoinDCX bar"
+        description: 'Last IST day YYYY-MM-DD, blank for two days ago'
         type: string
-        default: "2026-12-27"
-      side:
-        description: "compare = both, long and short as separate runs"
-        type: choice
-        options: [compare, both, long, short]
-        default: "compare"
-      buffer:
-        description: "Absolute buffer e.g. 0.0005 or 0 for strict break"
+        default: ''
+      caps:
+        description: 'Position limits 1 to 10, comma separated. Use 1 for single position'
         type: string
-        default: "0"
-      max_positions:
-        description: "Total simultaneous trades across all pairs"
-        type: choice
-        options: ["1","2","3","4","5","6","7","8","9","10"]
-        default: "1"
+        default: '1,3,5,10'
+      long_rules:
+        description: 'Long minimum ADX, ATR percent, BB width percent'
+        type: string
+        default: '20,0.30,1.0'
+      short_rules:
+        description: 'Short minimum ADX, ATR percent, BB width percent'
+        type: string
+        default: '20,0.30,1.0'
       margin:
-        description: "INR per trade at fixed 10x"
-        type: string
-        default: "1000"
+        description: 'INR per position at 10x'
+        type: number
+        default: 1000
+      mode:
+        description: 'Binance mark, traded price proxy or synthetic demo'
+        type: choice
+        options: [binance_mark, binance_proxy, demo]
+        default: binance_mark
       fee:
-        description: "Assumed fee % per fill"
+        description: 'Taker fee percent before 18% GST'
         type: string
-        default: "0.05"
+        default: '0.04'
       slip:
-        description: "Adverse slippage % per fill"
+        description: 'Adverse slippage percent per fill'
         type: string
-        default: "0.02"
+        default: '0.02'
 permissions:
   contents: read
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 330
     steps:
-      - uses: actions/checkout@v4
-        if: inputs.mode == 'mark' || inputs.mode == 'csv'
-        with:
-          persist-credentials: false
       - name: Build 1
         run: |
           cat > breakout15.py <<'PYTHON'
@@ -147,6 +141,10 @@ jobs:
               if raw=='ALL':
                   if mode.startswith('binance'):
                       try:
+          PYTHON
+      - name: Build 2
+        run: |
+          cat >> breakout15.py <<'PYTHON'
                           with urllib.request.urlopen('https://fapi.binance.com/fapi/v1/exchangeInfo',timeout=20) as r:
                               names=[s['symbol'] for s in json.load(r)['symbols'] if s['quoteAsset']=='USDT' and s['status']=='TRADING' and s['contractType']=='PERPETUAL']
                           if not names:raise ValueError('Empty')
@@ -159,10 +157,6 @@ jobs:
                       label='CoinDCX active USDT'
                       if not isinstance(names,list):raise ValueError('Unexpected active instruments')
                   else:raise ValueError('CSV and demo take one pair only')
-          PYTHON
-      - name: Build 2
-        run: |
-          cat >> breakout15.py <<'PYTHON'
               else:names=raw.split(',')
               symbols=[]
               for x in names:
@@ -170,7 +164,7 @@ jobs:
                   if not v.isalnum() or len(v)>32:raise ValueError('Use ALL or BTC,ETH,SKYAI')
                   if v not in symbols:symbols.append(v)
               if not symbols:raise ValueError('Empty list')
-              if mode in ('csv','demo','mark') and len(symbols)>1:raise ValueError('CSV and demo take one pair only')
+              if mode in ('csv','mark') and len(symbols)>1:raise ValueError('CSV and demo take one pair only')
               return symbols,label
           import struct,mmap,tempfile,collections
           from functools import lru_cache
@@ -239,6 +233,10 @@ jobs:
                   vol=sum(r[4] for r in bars)
                   if any(r[4]<0 for r in bars):raise ValueError('futures.csv needs volume')
                   tr=h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
+          PYTHON
+      - name: Build 3
+        run: |
+          cat >> breakout15.py <<'PYTHON'
                   prev=c
                   if atr is None:
                       seed.append(tr)
@@ -252,9 +250,63 @@ jobs:
               if vol<1.5 or hour!=four:return
               if hour==1 and close>hi+buf and rlo<=hi and rc>hi:return 1,hi
               if hour==-1 and close<lo-buf and rhi>=lo and rc<lo:return -1,lo
+          def monthly_archive(symbol,start,end,kind):
+              data={}
+              month=datetime.fromtimestamp(start,timezone.utc).replace(day=1,hour=0,minute=0,second=0)
+              while month.timestamp()<end:
+                  nxt=(month+timedelta(days=32)).replace(day=1)
+                  lo=max(start,int(month.timestamp()));hi=min(end,int(nxt.timestamp()))
+                  url=f'https://data.binance.vision/data/futures/um/monthly/{kind}/{symbol}/1m/{symbol}-1m-{month:%Y-%m}.zip'
+                  try:
+                      with urllib.request.urlopen(url,timeout=35) as resp,zipfile.ZipFile(io.BytesIO(resp.read(16000000))) as z:
+                          info=z.infolist()[0]
+                          if info.file_size>20000000:raise ValueError('Archive size')
+                          rows=csv.reader(io.TextIOWrapper(z.open(info),encoding='utf-8-sig'))
+                          bars=parse(dict(zip(('time','open','high','low','close','volume'),r)) for r in rows if r and r[0].isdigit())
+                          data.update({t:bars[t] for t in range(lo,hi,60)})
+                  except Exception as exc:
+                      print(symbol,kind,month.date(),str(exc),'trying daily',flush=True)
+                      data.update(archive(symbol,lo,hi,kind))
+                  month=nxt
+              return data
+          def indicators(f,first):
+              # Closed 15m futures bars. Wilder DMI/ADX(14), ATR(14), BB(20,2).
+              closes=collections.deque(maxlen=20)
+              tr=plus=minus=0.;dx=[];adx=None;last=None;out={}
+              for i,t in enumerate(range(first,end-899,900)):
+                  rows=[f[k] for k in range(t,t+900,60)]
+                  h=max(x[1] for x in rows);l=min(x[2] for x in rows);c=rows[-1][3]
+                  closes.append(c)
+                  if last:
+                      H,L,C=last
+                      u=h-H;v=L-l
+                      decay=13/14 if i>14 else 1
+                      tr=decay*tr+max(h-l,abs(h-C),abs(l-C))
+                      plus=decay*plus+(u if u>max(v,0) else 0)
+                      minus=decay*minus+(v if v>max(u,0) else 0)
+                      if i>=14:
+                          x=100*abs(plus-minus)/(plus+minus) if plus+minus else 0.
+                          if adx is None:
+                              dx.append(x)
+                              if len(dx)==14:adx=sum(dx)/14
+                          else:adx=(13*adx+x)/14
+                          if adx is not None:
+                              mid=sum(closes)/20
+                              width=400*math.sqrt(sum((q-mid)**2 for q in closes)/20)/mid
+                              out[t+900]=(adx,100*tr/14/c,width)
+                  last=h,l,c
+              return out
+
+          def rules(key):
+              vals=[float(x) for x in os.getenv(key,'20,0.30,1.0').split(',')]
+              if len(vals)!=3 or not all(0<=x<=1000 for x in vals):raise ValueError(key+' expects ADX,ATR%,BBW%')
+              return vals
+
+          def passes(d,stats,btc):
+              return btc==d and all(a>=b for a,b in zip(stats,thresholds[d]))
           def candidates(f,m,first):
               hour=supertrend(f,first,end,3600);four=supertrend(f,first,end,14400)
-              stats=features(f,first)
+              stats=features(f,first);ind=indicators(f,first)
               for t in range(start,end,900):
                   # t is entry open. Breakout ends at t-900. Retest ends at t.
                   prev=range(t-2700,t-1800,60);retest=range(t-900,t,60)
@@ -263,11 +315,7 @@ jobs:
                   bc=m[t-960][3];rc=m[t-60][3];v=stats[t-900][1]
                   a=hour[t//3600*3600];b=four[t//14400*14400]
                   s=setup(h,l,bc,rh,rl,rc,v,a,b,buffer)
-          PYTHON
-      - name: Build 3
-        run: |
-          cat >> breakout15.py <<'PYTHON'
-                  if s:yield t,*s,v,bc,rc
+                  if s:yield t,*s,v,bc,rc,ind[t-900]
           def prepare(symbol):
               first=(start//14400-100)*14400
               sym=symbol+'USDT'
@@ -277,10 +325,14 @@ jobs:
                   for k in range(start,start+900,60):f[k]=(100,100,98,98,20)
                   for k in range(start+900,start+1800,60):f[k]=(98,100,97,99,10)
                   f[start+1800]=(99,99,98.5,98.6,10);f[start+1860]=(98.6,98.6,93,93,10)
+          PYTHON
+      - name: Build 4
+        run: |
+          cat >> breakout15.py <<'PYTHON'
                   m=f
               elif mode.startswith('binance'):
-                  f=archive(sym,first,end,'klines')
-                  m=archive(sym,start-1800,end,'markPriceKlines') if mode=='binance_mark' else f
+                  f=monthly_archive(sym,first,end,'klines')
+                  m=monthly_archive(sym,start-1800,end,'markPriceKlines') if mode=='binance_mark' else f
               elif mode=='coindcx':f=download('B-'+symbol+'_USDT',first,end);m=f
               else:
                   f=readfile('futures.csv');m=readfile('mark.csv') if mode=='mark' else f
@@ -289,7 +341,7 @@ jobs:
                       if t not in f or (t>=start-1800 and t not in m):raise ValueError('Missing 1m bar '+stamp(t))
                       if t>=start:fp.write(BAR.pack(*f[t][:4],*m[t][:4]))
               rates,status=funding(sym,start,end,mode)
-              return list(candidates(f,m,first)),rates,status
+              return list(candidates(f,m,first)),rates,status,supertrend(f,first,end,3600) if symbol=="BTC" else {}
           @lru_cache(64)
           def mapping(sym):
               with (tmp/sym).open('rb') as fp:return mmap.mmap(fp.fileno(),0,access=mmap.ACCESS_READ)
@@ -298,7 +350,7 @@ jobs:
               if not rows:return
               with (dest/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as fp:
                   w=csv.DictWriter(fp,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
-          def simulate(sl,events,rates,limit,reader,plan,finish):
+          def simulate(sl,events,rates,limit,reader,plan,finish,ledger=None):
               triple=plan=='partial'
               cash=peak=dd=0.;active=[];closed=[];maxopen=blocked=0
               def exitpart(p,price,reason):
@@ -309,6 +361,7 @@ jobs:
                   cost=amt*fee*x/p['entry']
                   if reason=='LIQ':
                       profit=-margin*frac;cost=0;x=p['liq']
+                  if ledger is not None:ledger.append((t,profit,cost,0))
                   p['gross']+=profit;p['fees']+=cost;cash+=profit-cost;p['left']=round(p['left']-frac,8)
                   if reason=='TP1':p.update(tp1_time=stamp(t),tp1_fill=x)
                   if reason=='TP2':p.update(tp2_time=stamp(t),tp2_fill=x)
@@ -316,7 +369,15 @@ jobs:
                       p.update(exit_time=stamp(t),exit_fill=x,result=reason,net=p['gross']-p['fees']+p['funding'])
                       active.remove(p);closed.append(p)
               if not events:return [],dict(max_open=0,blocked=0,DD_INR=0.)
-              for t in range(min(events),finish,60):
+              def minutes():
+                  times=iter(sorted(events))
+                  nxt=next(times,finish)
+                  t=nxt
+                  while t<finish:
+                      if t==nxt:nxt=next(times,finish)
+                      yield t
+                      t=t+60 if active else nxt
+              for t in minutes():
                   for sym,d,level in events.get(t,()):
                       if len(active)>=limit:blocked+=1;continue
                       o,h,l,c,*_=reader(sym,t)
@@ -327,6 +388,7 @@ jobs:
                           tp1=e*(1+d*.015) if triple else '',tp2=e*(1+d*.03) if triple else '',tp3=e*(1+d*.05) if triple else '',
                           target=e*(1+d*(.02 if plan=='RR2' else .03)) if not triple else '',tp1_time='',tp1_fill='',tp2_time='',tp2_fill='',left=1.,
                           gross=0.,fees=notional*fee,funding=0.,ambiguous=False))
+                      if ledger is not None:ledger.append((t,0,notional*fee,0))
                       cash-=notional*fee
                   maxopen=max(maxopen,len(active));unreal=0
                   for p in active[:]:
@@ -335,6 +397,7 @@ jobs:
                       new=p['epoch']==t
                       if not new:
                           payment=-d*notional*p['left']*mo/e*rates[sym].get(t,0)
+                          if ledger is not None and payment:ledger.append((t,0,0,payment))
                           cash+=payment;p['funding']+=payment
                       a=p['tp1'];b=p['tp2'];fav,bad=(h,l) if d==1 else (l,h)
                       markbad=ml if d==1 else mh
@@ -354,6 +417,10 @@ jobs:
                           unreal+=notional*d*(mc/e-1)
                           continue
                       def advance(price):
+          PYTHON
+      - name: Build 5
+        run: |
+          cat >> breakout15.py <<'PYTHON'
                           if p['left']==1 and d*(price-a)>=0:exitpart(p,a,'TP1')
                           if not p['tp2_time'] and d*(price-b)>=0:exitpart(p,b,'TP2')
                           if triple and d*(price-p['tp3'])>=0:exitpart(p,p['tp3'],'TP3')
@@ -367,10 +434,6 @@ jobs:
                       if d*(markbad-p['liq'])<=0 and (not hit or d*(stop-p['liq'])<=0 or d*(o-p['liq'])<=0):
                           p['ambiguous']=hit or new or d*(fav-threshold)>=0
                           exitpart(p,p['liq'],'LIQ');continue
-          PYTHON
-      - name: Build 4
-        run: |
-          cat >> breakout15.py <<'PYTHON'
                       if hit:
                           p['ambiguous']=d*(fav-threshold)>=0
                           exitpart(p,o if not new and d*(o-stop)<0 else stop,'BE' if part else 'SL');continue
@@ -389,92 +452,103 @@ jobs:
               return dict(sl_pct=sl,trades=len(rows),wins=wins,win_pct=round(wins*100/len(rows),2) if rows else '',
                   TP1=sum(bool(p['tp1_time']) for p in rows),TP2=sum(bool(p['tp2_time']) for p in rows),TP3=cnt['TP3'],TARGET=cnt['TARGET'],BE=cnt['BE'],SL=cnt['SL'],LIQ=cnt['LIQ'],END=cnt['END'],
                   ambiguous=sum(p['ambiguous'] for p in rows),**{k+'_INR':round(sum(p[k] for p in rows),2) for k in ['gross','fees','funding','net']})
-          def run():
-              symbols,label=select(os.getenv('PAIR','DOGE'),mode)
-              events=collections.defaultdict(list);rates={};coverage=[];log=[]
-              deadline=time.monotonic()+16200
-              with pool.ThreadPoolExecutor(max_workers=1 if mode=='coindcx' or days>60 else 3) as ex:
-                  for i in range(0,len(symbols),4):
-                      if time.monotonic()>deadline or (i>=4 and not rates and all('403' in x['status'] or 'denied' in x['status'] for x in coverage)):
-                          for x in symbols[i:]:coverage.append(dict(pair=x+'USDT',status='time or access limit',signals=0,funding='',rates=0))
-                          break
-                      jobs={ex.submit(prepare,x):x+'USDT' for x in symbols[i:i+4]}
-                      for j,sym in jobs.items():
-                          try:
-                              hits,rates[sym],src=j.result()
-                              for t,d,level,v,bc,rc in hits:
-                                  events[t].append((sym,d,level))
-                                  log.append(dict(pair=sym,breakout_open=stamp(t-1800),retest_open=stamp(t-900),entry_time=stamp(t),
-                                        d=d,level=level,volume_ratio=v,breakout_close=bc,retest_close=rc,ST1h=d,ST4h=d))
-                              coverage.append(dict(pair=sym,status='ok',signals=len(hits),funding=src,rates=sum(start<=k<end for k in rates[sym])))
-                          except Exception as err:
-                              coverage.append(dict(pair=sym,status='Error '+str(err)[:350],signals=0,funding='',rates=0))
-                              print(sym,err)
-                      save('coverage',coverage)
-              if not rates:raise ValueError('No usable data. '+coverage[0]['status'])
-              for group in events.values():group.sort()
-              save('signals',log)
-              totals=[];pairs=[];months=[];checks=[]
-              periods=[('all',start,end)]
-              if days>1:
-                  split=start+max(1,days*2//3)*86400
-                  periods=[('early',start,split),('late',split,end)]+periods
-              for direction in directions:
-                  for plan in ['partial','RR2','RR3']:
-                      results=[]
-                      for name,lo,hi in periods:
-                          picks={t:[x for x in group if direction=='both' or x[1]==(1 if direction=='long' else -1)] for t,group in events.items() if lo<=t<hi}
-                          picks={t:g for t,g in picks.items() if g}
-                          count=sum(map(len,picks.values()))
-                          trades,extra=simulate(1,picks,rates,cap,bar,plan,hi)
-                          assert len(trades)+extra['blocked']==count
-                          save(name+'_'+direction+'_'+plan,trades)
-                          key=dict(period=name,direction=direction,plan=plan)
-                          profit=sum(max(p['net'],0) for p in trades);loss=sum(max(-p['net'],0) for p in trades)
-                          row=dict(**key,**metrics(1,trades),**extra,signals=count,profit_factor=round(profit/loss,3) if loss else '',
-                              net_per_trade=round((profit-loss)/len(trades),2) if trades else '',max_positions=cap,margin_INR=margin,leverage=leverage,mode=mode,
-                              start_IST=stamp(lo),end_exclusive_IST=stamp(hi),fee_pct=fee*100,slip_pct=slip*100,MMR_pct=mmr*100)
-                          totals.append(row);results.append(row)
-                          groups=collections.defaultdict(list);by_month=collections.defaultdict(list)
-                          for p in trades:
-                              groups[p['pair']].append(p);by_month[p['exit_time'][:7]].append(p)
-                          pairs.extend(dict(**key,pair=sym,**metrics(1,groups[sym])) for sym in sorted(rates))
-                          months.extend(dict(**key,month=m,**metrics(1,g)) for m,g in by_month.items())
-                      check=dict(direction=direction,plan=plan)
-                      for r in results:
-                          for field in ['trades','net_INR','DD_INR','profit_factor','win_pct','ambiguous']:
-                              check[r['period']+'_'+field]=r[field]
-                      check['positive_in_both']=all(r['net_INR']>0 for r in results[:2]) if days>1 else 'n/a'
-                      checks.append(check)
-              save('comparison',totals);save('all_pairs',pairs);save('monthly',months);save('stability',checks)
-              incomplete=sum(x['status']=='ok' and (not x['rates'] or 'missing' in x['funding']) for x in coverage)
-              report=f"""## V7 Breakout and retest · {mode}
-          {stamp(start)} to {stamp(end)} exclusive IST · {label} · {len(rates)}/{len(symbols)} pairs.
-          Global slots {cap} · INR {margin:g} margin × {leverage}x · {side} · buffer {buffer:g}.
-          Funding partial or unavailable for at least {incomplete} symbols. Missing payments count as zero. Inspect coverage.csv.
+          def settle(gross,fees,funding):
+              net=gross-fees+funding
+              refund=min(fees/1.18,30000.) if net>1e-8 else 0.
+              return net,refund,net+refund
 
-          |Period|Side|Exit|Trades|Win %|Net INR|DD INR|Profit factor|Ambiguous|
-          |---|---|---|---|---|---|---|---|---|
-          """
-              for r in totals:report+='|'+'|'.join(str(r[k]) for k in 'period direction plan trades win_pct net_INR DD_INR profit_factor ambiguous'.split())+'|\n'
-              report+="""
-          ### How to read the files
-          stability.csv compares the first two thirds and final third with a separate continuous run. Do not add the continuous run to the halves. Segments reset positions, retain historical indicator warmup and force exits at the last close. Earlier data informed the design, so this is a consistency check only. Quarterly or monthly profit is grouped by exit month. No trades means no evidence.
-          Use last closed 1h and 4h futures Supertrend (Wilder 10, multiplier 3, UTC alignment) at decision time. 15m breakout close beyond prior futures high or low plus optional absolute buffer, breakout volume at least 1.5x prior 20. Immediately next 15m bar must touch/cross the original level and close on breakout side. Enter next traded open with slippage. Mark modes use Mark for breakout, retest and liquidation. Others use traded candles. No future wicks for entry.
-          SL 1% on price. Partial books 30/40/30% at 1.5/3/5% and moves stop to entry after TP1. RR2 and RR3 exit full size at 2 or 3% without a breakeven stop. Targets and stops use traded prices. TP counts can overlap. Unclear one-minute sequences favor stops. A possible pre-TP1 wick can count as a retest of entry. Entries precede exits, alphabetical tie breaking, separate tickets without netting.
-          Net includes modeled fees, adverse slippage and available funding on existing size at payment minute open. DD uses marked minute closes. Isolated liquidation is approximate with fixed 0.5% maintenance, nearer stops assumed first except gaps. Constant FX, no capital exhaustion, taxes, latency or lot rounding. ALL is slow and can omit unavailable pairs.
-          CSV inputs use UTC second or ms 1m opens. futures.csv needs time,open,high,low,close,volume from 100 four-hour bars before start rounded down to UTC 4h. mark.csv needs same OHLC from 30 minutes before start. Optional funding.csv uses time,rate as decimal.
-          """
-              (dest/'report.md').write_text(report,encoding='utf8');print(report)
-              if os.getenv('GITHUB_STEP_SUMMARY'):
-                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as fp:fp.write(report)
+          def account(lo,hi,ledger):
+              book={stamp(k)[:7]:[0.,0.,0.] for k in range(lo,hi,86400)}
+              for t,g,c,f in ledger:
+                  b=book[stamp(t)[:7]]
+                  b[0]+=g;b[1]+=c;b[2]+=f
+              out=[]
+              for key,(g,c,f) in book.items():
+                  m=datetime.strptime(key,'%Y-%m').replace(tzinfo=IST)
+                  full=lo<=m.timestamp() and hi>=(m+timedelta(days=32)).replace(day=1).timestamp()
+                  n,r,a=settle(g,c,f)
+                  out.append(dict(month=key,full_month=full,gross=g,fee_ex_GST=c/1.18,GST=c-c/1.18,funding=f,before=n,rebate=r,after=a))
+              return out
+
+          def rounded(row):
+              return {k:round(v,2) if isinstance(v,float) else v for k,v in row.items()}
+
+          def run():
+              symbols,label=select(os.getenv('PAIR','BTC,ETH,SOL,XRP,BNB'),mode)
+              if len(symbols)>30:raise ValueError('Select up to 30 symbols per run to fit runner storage')
+              raw=[];rates={};coverage=[];btc={}
+              for s in dict.fromkeys(['BTC']+symbols):
+                  sym=s+'USDT'
+                  print('Preparing',sym,flush=True)
+                  try:
+                      hits,rt,src,trend=prepare(s)
+                      if s=='BTC':btc=trend
+                      if s in symbols:
+                          rates[sym]=rt
+                          for t,d,level,v,bc,rc,stats in hits:
+                              b=btc[t//3600*3600]
+                              raw.append(dict(pair=sym,epoch=t,entry_time=stamp(t),d=d,level=level,volume_ratio=v,
+                                  breakout_close=bc,retest_close=rc,ADX=stats[0],ATR_pct=stats[1],BBW_pct=stats[2],
+                                  BTC_1h=b,accepted=passes(d,stats,b)))
+                      coverage.append(dict(pair=sym,status='ok' if s in symbols else 'reference',signals=len(hits),funding=src,rates=len(rt)))
+                  except Exception as exc:
+                      coverage.append(dict(pair=sym,status=str(exc)[:400],signals='',funding='',rates=0))
+                      save('coverage',coverage)
+                      raise
+                  save('coverage',coverage)
+              raw.sort(key=lambda x:(x['epoch'],x['pair']))
+              save('signals',raw)
+              totals=[];months=[];coins=[]
+              periods=[('all',start,end)]
+              if days>=3:
+                  split=start+(days*2//3)*86400
+                  periods.extend([('early',start,split),('late',split,end)])
+              for profile in ('baseline','filtered'):
+                for direction in directions:
+                 for cap in limits:
+                  for plan in ('partial','RR2','RR3'):
+                   for period,lo,hi in periods:
+                      ev=collections.defaultdict(list)
+          PYTHON
+      - name: Build 6
+        run: |
+          cat >> breakout15.py <<'PYTHON'
+                      for r in raw:
+                          if lo<=r['epoch']<hi and (profile=='baseline' or r['accepted']) and (direction=='both' or (direction=='long')==(r['d']==1)):
+                              ev[r['epoch']].append((r['pair'],r['d'],r['level']))
+                      ledger=[]
+                      trades,info=simulate(1,ev,rates,cap,bar,plan,hi,ledger)
+                      key=dict(profile=profile,side=direction,cap=cap,plan=plan,period=period)
+                      ms=account(lo,hi,ledger)
+                      net=sum(x['before'] for x in ms);reb=sum(x['rebate'] for x in ms)
+                      assert math.isclose(net,sum(x['net'] for x in trades),abs_tol=.00001)
+                      full=[x['after'] for x in ms if x['full_month']]
+                      totals.append(rounded(dict(**key,**metrics(1,trades),**info,rebate=reb,after=net+reb,
+                          full_months=len(full),positive=sum(v>0 for v in full),hit_2000=sum(v>=2000 for v in full),
+                          hit_5000=sum(v>=5000 for v in full),worst=min(full,default=''),best=max(full,default=''),
+                          peak_initial_margin=info['max_open']*margin)))
+                      months.extend(rounded(dict(**key,**x)) for x in ms)
+                      if period=='all':
+                          save(f'{profile}_{direction}_{cap}_{plan}',trades)
+                          for sym in rates:
+                              coins.append(dict(**key,pair=sym,**metrics(1,[x for x in trades if x['pair']==sym])))
+                  save('comparison',totals);save('monthly',months);save('pairs_before_rebate',coins)
+              lines=['# V8 | 15m breakout and retest',f'{stamp(start)} to {stamp(end)} exclusive IST | {mode} | {symbols}',
+                  f'INR {margin} per entry x10. SL 1%. Slippage {slip*100:.3f}% per fill. Taker {fee*100/1.18:.4f}% plus GST 18%.',
+                  f'Filtered requires BTC 1h Supertrend (10,3) alignment and minimum ADX14, ATR14%, BB width% (20,2). Long {thresholds[1]}, short {thresholds[-1]}.',
+                  'Baseline keeps V7 entry logic. Both profiles use identical costs. One independent slot per entry, including repeat signals on the same symbol.',
+                  'Net and minute mark drawdown are before rebate. After assumes verified eligible account, no referral, positive monthly net after costs, INR 30000 cap, GST excluded.',
+                  'Partial months use provisional rebates and are excluded from monthly hit counts. Funding gaps count as zero. See coverage.csv.',
+                  'Each row is a separate hypothetical account. Early and late restart flat and force exits. Never add them to all. No wallet constraint or guarantee.',
+                  'Binance prices and funding are proxies. Screening multiple combinations risks overfitting. Do not treat the late period as unseen after selecting on it.',
+                  '', '|Profile|Side|Cap|Plan|Trades|Net|After|DD|Months >=2000 / full|>=5000|','|---|---|---|---|---|---|---|---|---|---|']
+              for r in totals:
+                  if r['period']=='all':
+                      lines.append('|{profile}|{side}|{cap}|{plan}|{trades}|{net_INR}|{after}|{DD_INR}|{hit_2000}/{full_months}|{hit_5000}|'.format(**r))
+              (dest/'report.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
           def test():
               global start,end,fee,slip
               start=0;end=900;fee=slip=0.
-          PYTHON
-      - name: Build 5
-        run: |
-          cat >> breakout15.py <<'PYTHON'
               assert setup(100,99,101,102,100,101,1.5,1,1,0)==(1,100)
               assert setup(100,99,98,99,97,98,1.5,-1,-1,0)==(-1,99)
               for args in [(101,102,100.1,101,2,1,1),(101,102,100,99,2,1,1),(100,101,99,101,2,1,1),(101,102,99,101,1.49,1,1),(101,102,99,101,2,1,-1)]:
@@ -496,13 +570,25 @@ jobs:
                   assert len(rows)==info['max_open']==k and info['blocked']==12-k and rows[0]['net']==-10
               print('Signal, risk, fee-free target, funding and cap tests passed')
           if __name__=='__main__':
-              get=os.getenv;mode=get('MODE','binance_mark');side=get('SIDE','both')
+              get=os.getenv;mode=get('MODE','binance_mark');side=get('SIDE','compare')
               directions=['both','long','short'] if side=='compare' else [side]
-              cap=int(get('MAX_POSITIONS','1'));margin=float(get('MARGIN','1000'));leverage=10;mmr=.005
-              notional=margin*leverage;fee=float(get('FEE','0.05'))/100;slip=float(get('SLIP','0.02'))/100
-              buffer=float(get('BUFFER','0') or 0);days=int(get('DAYS','270'))
+              limits=list(dict.fromkeys(int(x) for x in get('CAPS','1,3,5,10').split(',')))
+              if not all(1<=k<=10 for k in limits):raise ValueError('Caps must be 1 to 10')
+              thresholds={1:rules('LONG_RULES'),-1:rules('SHORT_RULES')}
+              cap=limits[0];margin=float(get('MARGIN','1000'));leverage=10;mmr=.005
+              notional=margin*leverage;fee=float(get('FEE','0.04'))*1.18/100;slip=float(get('SLIP','0.02'))/100
+              buffer=float(get('BUFFER','0') or 0);days=int(get('DAYS','365'))
               if not (1<=cap<=10 and 0<margin<=1e10 and 0<=buffer<1e10 and 0<=fee<1 and 0<=slip<1 and 1<=days<=365):raise ValueError('Invalid inputs')
-              if '--test' in sys.argv:test();sys.exit()
+              if '--test' in sys.argv:
+                  margin=1000;notional=10000;test()
+                  assert settle(100,118,0)[1]==0 and settle(118,118,0)[1]==0
+                  assert round(settle(200,118,0)[1])==100 and settle(50000,40000,0)[1]==30000
+                  thresholds={1:[20,0.3,1],-1:[25,.4,1]}
+                  assert passes(1,[21,.3,1],1) and not passes(-1,[21,.3,1],-1) and not passes(1,[25,1,2],-1)
+                  end=900*50
+                  z=indicators({t:(1+t//900,)*4 for t in range(0,end,60)},0)
+                  assert round(z[end][0])==100 and abs(z[end][1]-2)<1e-8
+                  sys.exit()
               end=get('END','').strip()
               if not end and mode.startswith('binance_'):end=(datetime.now(IST).date()-timedelta(days=2)).isoformat()
               end=int((datetime.strptime(end,'%Y-%m-%d').replace(tzinfo=IST)+timedelta(days=1)).timestamp()) if end else int(time.time())//900*900
@@ -515,23 +601,26 @@ jobs:
                   try:run()
                   finally:mapping.cache_clear()
           PYTHON
-          python3 -I breakout15.py --test
+      - name: Test accounting and strategy
+        run: python3 -I breakout15.py --test
       - name: Backtest
         env:
-          MODE: ${{ inputs.mode }}
           PAIR: ${{ inputs.pair }}
           DAYS: ${{ inputs.days }}
           END: ${{ inputs.end }}
-          SIDE: ${{ inputs.side }}
-          BUFFER: ${{ inputs.buffer }}
-          MAX_POSITIONS: ${{ inputs.max_positions }}
+          CAPS: ${{ inputs.caps }}
+          MODE: ${{ inputs.mode }}
+          LONG_RULES: ${{ inputs.long_rules }}
+          SHORT_RULES: ${{ inputs.short_rules }}
           MARGIN: ${{ inputs.margin }}
           FEE: ${{ inputs.fee }}
           SLIP: ${{ inputs.slip }}
-        run: python3 -I breakout15.py
+        run: |
+          python3 -I breakout15.py
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: breakout-15m-v7
+          name: breakout-15m-v8
           path: results/
           if-no-files-found: warn
