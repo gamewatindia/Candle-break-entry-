@@ -1,4 +1,4 @@
-name: Breakout 15m V8
+name: Breakout 15m V8 Fast
 on:
   workflow_dispatch:
     inputs:
@@ -45,14 +45,27 @@ on:
         default: '0.02'
 permissions:
   contents: read
+env:
+  PAIR: ${{ inputs.pair }}
+  DAYS: ${{ inputs.days }}
+  END: ${{ inputs.end }}
+  CAPS: ${{ inputs.caps }}
+  MODE: ${{ inputs.mode }}
+  LONG_RULES: ${{ inputs.long_rules }}
+  SHORT_RULES: ${{ inputs.short_rules }}
+  MARGIN: ${{ inputs.margin }}
+  FEE: ${{ inputs.fee }}
+  SLIP: ${{ inputs.slip }}
 jobs:
-  research:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    outputs:
+      symbols: ${{ steps.list.outputs.symbols }}
+      until: ${{ steps.list.outputs.until }}
     steps:
-      - name: Build 1
+      - name: Engine 1
         run: |
-          cat > breakout15.py <<'PYTHON'
+          cat > fast.py <<'PYTHON'
           import os,sys,csv,json,time,re,math,urllib.request,urllib.parse
           from datetime import datetime,timedelta,timezone
           from pathlib import Path
@@ -86,7 +99,7 @@ jobs:
                   print('Binance USD-M',kind,date,flush=True)
                   for retry in range(3):
                       try:
-                          with urllib.request.urlopen(url,timeout=25) as resp:blob=resp.read(5000000)
+                          blob=fetch(url)
                           with zipfile.ZipFile(io.BytesIO(blob)) as z:
                               files=[i for i in z.infolist() if i.filename.endswith('.csv')]
                               if len(files)!=1 or files[0].file_size>8000000:raise ValueError('Unexpected archive')
@@ -138,13 +151,13 @@ jobs:
           def select(raw,mode):
               raw=raw.strip().upper()
               label='manual'
+          PYTHON
+      - name: Engine 2
+        run: |
+          cat >> fast.py <<'PYTHON'
               if raw=='ALL':
                   if mode.startswith('binance'):
                       try:
-          PYTHON
-      - name: Build 2
-        run: |
-          cat >> breakout15.py <<'PYTHON'
                           with urllib.request.urlopen('https://fapi.binance.com/fapi/v1/exchangeInfo',timeout=20) as r:
                               names=[s['symbol'] for s in json.load(r)['symbols'] if s['quoteAsset']=='USDT' and s['status']=='TRADING' and s['contractType']=='PERPETUAL']
                           if not names:raise ValueError('Empty')
@@ -186,7 +199,7 @@ jobs:
                   lo=max(start,int(a.timestamp()));hi=min(end,int(b.timestamp()))
                   try:
                       url=f'https://data.binance.vision/data/futures/um/monthly/fundingRate/{sym}/{sym}-fundingRate-{month}.zip'
-                      with urllib.request.urlopen(url,timeout=10) as r,zipfile.ZipFile(io.BytesIO(r.read(3000000))) as z:
+                      with zipfile.ZipFile(io.BytesIO(fetch(url,10))) as z:
                           rows=list(csv.DictReader(io.StringIO(z.read(z.namelist()[0]).decode('utf-8-sig'))))
                           vals=[(int(x['calc_time']),float(x['last_funding_rate'])) for x in rows]
                           if not vals:raise ValueError()
@@ -227,16 +240,16 @@ jobs:
           def features(f,first):
               volumes=collections.deque(maxlen=20)
               prev=None;seed=[];atr=None;out={}
+          PYTHON
+      - name: Engine 3
+        run: |
+          cat >> fast.py <<'PYTHON'
               for t in range(first,end-899,900):
                   bars=[f[k] for k in range(t,t+900,60)]
                   h=max(r[1] for r in bars);l=min(r[2] for r in bars);c=bars[-1][3]
                   vol=sum(r[4] for r in bars)
                   if any(r[4]<0 for r in bars):raise ValueError('futures.csv needs volume')
                   tr=h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
-          PYTHON
-      - name: Build 3
-        run: |
-          cat >> breakout15.py <<'PYTHON'
                   prev=c
                   if atr is None:
                       seed.append(tr)
@@ -258,7 +271,7 @@ jobs:
                   lo=max(start,int(month.timestamp()));hi=min(end,int(nxt.timestamp()))
                   url=f'https://data.binance.vision/data/futures/um/monthly/{kind}/{symbol}/1m/{symbol}-1m-{month:%Y-%m}.zip'
                   try:
-                      with urllib.request.urlopen(url,timeout=35) as resp,zipfile.ZipFile(io.BytesIO(resp.read(16000000))) as z:
+                      with zipfile.ZipFile(io.BytesIO(fetch(url,35))) as z:
                           info=z.infolist()[0]
                           if info.file_size>20000000:raise ValueError('Archive size')
                           rows=csv.reader(io.TextIOWrapper(z.open(info),encoding='utf-8-sig'))
@@ -316,6 +329,10 @@ jobs:
                   a=hour[t//3600*3600];b=four[t//14400*14400]
                   s=setup(h,l,bc,rh,rl,rc,v,a,b,buffer)
                   if s:yield t,*s,v,bc,rc,ind[t-900]
+          PYTHON
+      - name: Engine 4
+        run: |
+          cat >> fast.py <<'PYTHON'
           def prepare(symbol):
               first=(start//14400-100)*14400
               sym=symbol+'USDT'
@@ -325,14 +342,13 @@ jobs:
                   for k in range(start,start+900,60):f[k]=(100,100,98,98,20)
                   for k in range(start+900,start+1800,60):f[k]=(98,100,97,99,10)
                   f[start+1800]=(99,99,98.5,98.6,10);f[start+1860]=(98.6,98.6,93,93,10)
-          PYTHON
-      - name: Build 4
-        run: |
-          cat >> breakout15.py <<'PYTHON'
                   m=f
               elif mode.startswith('binance'):
-                  f=monthly_archive(sym,first,end,'klines')
-                  m=monthly_archive(sym,start-1800,end,'markPriceKlines') if mode=='binance_mark' else f
+                  with pool.ThreadPoolExecutor(max_workers=2) as workers:
+                      fut=workers.submit(monthly_archive,sym,first,end,'klines')
+                      mark=workers.submit(monthly_archive,sym,start-1800,end,'markPriceKlines') if mode=='binance_mark' else None
+                      f=fut.result()
+                      m=mark.result() if mark else f
               elif mode=='coindcx':f=download('B-'+symbol+'_USDT',first,end);m=f
               else:
                   f=readfile('futures.csv');m=readfile('mark.csv') if mode=='mark' else f
@@ -402,6 +418,10 @@ jobs:
                       a=p['tp1'];b=p['tp2'];fav,bad=(h,l) if d==1 else (l,h)
                       markbad=ml if d==1 else mh
                       if d*(mo-p['liq'])<=0:
+          PYTHON
+      - name: Engine 5
+        run: |
+          cat >> fast.py <<'PYTHON'
                           exitpart(p,p['liq'],'LIQ');continue
                       if not triple:
                           stop=p['initial_stop'];take=p['target']
@@ -417,10 +437,6 @@ jobs:
                           unreal+=notional*d*(mc/e-1)
                           continue
                       def advance(price):
-          PYTHON
-      - name: Build 5
-        run: |
-          cat >> breakout15.py <<'PYTHON'
                           if p['left']==1 and d*(price-a)>=0:exitpart(p,a,'TP1')
                           if not p['tp2_time'] and d*(price-b)>=0:exitpart(p,b,'TP2')
                           if triple and d*(price-p['tp3'])>=0:exitpart(p,p['tp3'],'TP3')
@@ -473,15 +489,95 @@ jobs:
           def rounded(row):
               return {k:round(v,2) if isinstance(v,float) else v for k,v in row.items()}
 
+          CACHE=Path('market-cache')
+          def fetch(url,timeout=25):
+              # Cache only complete readable public archives. Current funding API is never cached.
+              path=CACHE/('_'.join(url.split('/um/')[-1].split('/')))
+              if path.exists():
+                  try:
+                      blob=path.read_bytes()
+                      with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                          if z.testzip() is None:return blob
+                  except (OSError,zipfile.BadZipFile):pass
+                  path.unlink(missing_ok=True)
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(url,timeout=timeout) as response:blob=response.read(16000000)
+                      with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                          if len(z.infolist())!=1 or z.infolist()[0].file_size>20000000 or z.testzip() is not None:raise ValueError('Invalid market data')
+                      CACHE.mkdir(exist_ok=True)
+                      path.with_suffix('.tmp').write_bytes(blob)
+          PYTHON
+      - name: Engine 6
+        run: |
+          cat >> fast.py <<'PYTHON'
+                      path.with_suffix('.tmp').replace(path)
+                      return blob
+                  except Exception as exc:
+                      if attempt==2 or getattr(exc,'code',0) in (403,404,451):raise
+                      time.sleep(2**attempt)
+
+          def universe():
+              raw=os.getenv('PAIR','BTC,ETH,SOL,XRP,BNB')
+              if not re.fullmatch(r'[A-Za-z0-9_, /-]+',raw) or raw.strip().upper()=='ALL':raise ValueError('Enter 1 to 30 symbols')
+              symbols=select(raw,mode)[0]
+              if len(symbols)>30:raise ValueError('At most 30 traded symbols')
+              return symbols
+
+          def stage():
+              syms=universe()
+              names=list(dict.fromkeys(['BTC']+syms))
+              if '--plan' in sys.argv:
+                  with open(os.environ['GITHUB_OUTPUT'],'a') as fh:
+                      print('symbols='+json.dumps(names,separators=(',',':')),file=fh)
+                      print('until='+str(end),file=fh)
+                  return
+              if '--prepare' in sys.argv:
+                  s=os.environ['SYMBOL']
+                  if s not in names:raise ValueError(s)
+                  sym=s+'USDT'
+                  CACHE.mkdir(exist_ok=True)
+                  ready=CACHE/'ready.json'
+                  data=CACHE/sym
+                  key=[s,start,end,mode,buffer]
+                  import shutil,hashlib
+                  def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+                  if ready.exists() and data.exists():
+                      info=json.loads(ready.read_text())
+                      if info['key']==key and info['digest']==digest(data):
+                          print('Prepared candles cache hit',s)
+                          if 'missing' in info['src'] or 'API' in info['src']:
+                              info['rt'],info['src']=funding(sym,start,end,mode)
+                          shutil.copyfile(data,tmp/sym)
+                          (tmp/(sym+'.json')).write_text(json.dumps(info))
+                          return
+                  hits,rt,src,trend=prepare(s)
+                  info=dict(key=key,hits=hits,rt=rt,src=src,trend=trend,digest=digest(tmp/sym))
+                  shutil.copyfile(tmp/sym,data)
+                  ready.write_text(json.dumps(info))
+                  shutil.copyfile(ready,tmp/(sym+'.json'))
+                  print('Prepared',sym,len(hits),'signals',src)
+                  return
+              run()
+
+          def loadpart(s):
+              import hashlib
+              sym=s+'USDT'
+              info=json.loads((tmp/(sym+'.json')).read_text())
+              data=tmp/sym
+              if info['key']!=[s,start,end,mode,buffer] or data.stat().st_size!=(end-start)//60*BAR.size or hashlib.sha256(data.read_bytes()).hexdigest()!=info['digest']:
+                  raise ValueError('Mismatched data for '+sym)
+              return info['hits'],{int(t):v for t,v in info['rt'].items()},info['src'],{int(t):v for t,v in info['trend'].items()}
+
           def run():
-              symbols,label=select(os.getenv('PAIR','BTC,ETH,SOL,XRP,BNB'),mode)
-              if len(symbols)>30:raise ValueError('Select up to 30 symbols per run to fit runner storage')
+              global raw,rates,periods
+              symbols=universe()
               raw=[];rates={};coverage=[];btc={}
               for s in dict.fromkeys(['BTC']+symbols):
                   sym=s+'USDT'
                   print('Preparing',sym,flush=True)
                   try:
-                      hits,rt,src,trend=prepare(s)
+                      hits,rt,src,trend=loadpart(s)
                       if s=='BTC':btc=trend
                       if s in symbols:
                           rates[sym]=rt
@@ -500,40 +596,21 @@ jobs:
               save('signals',raw)
               totals=[];months=[];coins=[]
               periods=[('all',start,end)]
+          PYTHON
+      - name: Engine 7
+        run: |
+          cat >> fast.py <<'PYTHON'
               if days>=3:
                   split=start+(days*2//3)*86400
                   periods.extend([('early',start,split),('late',split,end)])
-              for profile in ('baseline','filtered'):
-                for direction in directions:
-                 for cap in limits:
-                  for plan in ('partial','RR2','RR3'):
-                   for period,lo,hi in periods:
-                      ev=collections.defaultdict(list)
-          PYTHON
-      - name: Build 6
-        run: |
-          cat >> breakout15.py <<'PYTHON'
-                      for r in raw:
-                          if lo<=r['epoch']<hi and (profile=='baseline' or r['accepted']) and (direction=='both' or (direction=='long')==(r['d']==1)):
-                              ev[r['epoch']].append((r['pair'],r['d'],r['level']))
-                      ledger=[]
-                      trades,info=simulate(1,ev,rates,cap,bar,plan,hi,ledger)
-                      key=dict(profile=profile,side=direction,cap=cap,plan=plan,period=period)
-                      ms=account(lo,hi,ledger)
-                      net=sum(x['before'] for x in ms);reb=sum(x['rebate'] for x in ms)
-                      assert math.isclose(net,sum(x['net'] for x in trades),abs_tol=.00001)
-                      full=[x['after'] for x in ms if x['full_month']]
-                      totals.append(rounded(dict(**key,**metrics(1,trades),**info,rebate=reb,after=net+reb,
-                          full_months=len(full),positive=sum(v>0 for v in full),hit_2000=sum(v>=2000 for v in full),
-                          hit_5000=sum(v>=5000 for v in full),worst=min(full,default=''),best=max(full,default=''),
-                          peak_initial_margin=info['max_open']*margin)))
-                      months.extend(rounded(dict(**key,**x)) for x in ms)
-                      if period=='all':
-                          save(f'{profile}_{direction}_{cap}_{plan}',trades)
-                          for sym in rates:
-                              coins.append(dict(**key,pair=sym,**metrics(1,[x for x in trades if x['pair']==sym])))
-                  save('comparison',totals);save('monthly',months);save('pairs_before_rebate',coins)
-              lines=['# V8 | 15m breakout and retest',f'{stamp(start)} to {stamp(end)} exclusive IST | {mode} | {symbols}',
+              import multiprocessing
+              tasks=[(pr,di,k) for pr in ('baseline','filtered') for di in directions for k in limits]
+              with multiprocessing.get_context('fork').Pool(min(4,os.cpu_count() or 1,len(tasks))) as workers:
+                  for task,(a,b,c) in zip(tasks,workers.imap(batch,tasks)):
+                      print('Finished',task,flush=True)
+                      totals.extend(a);months.extend(b);coins.extend(c)
+              save('comparison',totals);save('monthly',months);save('pairs_before_rebate',coins)
+              lines=['# V8 Fast | 15m breakout and retest',f'{stamp(start)} to {stamp(end)} exclusive IST | {mode} | {symbols}',
                   f'INR {margin} per entry x10. SL 1%. Slippage {slip*100:.3f}% per fill. Taker {fee*100/1.18:.4f}% plus GST 18%.',
                   f'Filtered requires BTC 1h Supertrend (10,3) alignment and minimum ADX14, ATR14%, BB width% (20,2). Long {thresholds[1]}, short {thresholds[-1]}.',
                   'Baseline keeps V7 entry logic. Both profiles use identical costs. One independent slot per entry, including repeat signals on the same symbol.',
@@ -546,6 +623,33 @@ jobs:
                   if r['period']=='all':
                       lines.append('|{profile}|{side}|{cap}|{plan}|{trades}|{net_INR}|{after}|{DD_INR}|{hit_2000}/{full_months}|{hit_5000}|'.format(**r))
               (dest/'report.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+          def batch(args):
+              profile,direction,cap=args
+              totals=[];months=[];coins=[]
+              for plan in ('partial','RR2','RR3'):
+               for period,lo,hi in periods:
+                  ev=collections.defaultdict(list)
+                  for r in raw:
+                      if lo<=r['epoch']<hi and (profile=='baseline' or r['accepted']) and (direction=='both' or (direction=='long')==(r['d']==1)):
+                          ev[r['epoch']].append((r['pair'],r['d'],r['level']))
+                  ledger=[]
+                  trades,info=simulate(1,ev,rates,cap,bar,plan,hi,ledger)
+                  key=dict(profile=profile,side=direction,cap=cap,plan=plan,period=period)
+                  ms=account(lo,hi,ledger)
+                  net=sum(x['before'] for x in ms);reb=sum(x['rebate'] for x in ms)
+                  assert math.isclose(net,sum(x['net'] for x in trades),abs_tol=.00001)
+                  full=[x['after'] for x in ms if x['full_month']]
+                  totals.append(rounded(dict(**key,**metrics(1,trades),**info,rebate=reb,after=net+reb,
+                      full_months=len(full),positive=sum(v>0 for v in full),hit_2000=sum(v>=2000 for v in full),
+                      hit_5000=sum(v>=5000 for v in full),worst=min(full,default=''),best=max(full,default=''),
+                      peak_initial_margin=info['max_open']*margin)))
+                  months.extend(rounded(dict(**key,**x)) for x in ms)
+                  if period=='all':
+                      save(f'{profile}_{direction}_{cap}_{plan}',trades)
+                      for sym in rates:
+                          coins.append(dict(**key,pair=sym,**metrics(1,[x for x in trades if x['pair']==sym])))
+              return totals,months,coins
+
           def test():
               global start,end,fee,slip
               start=0;end=900;fee=slip=0.
@@ -581,6 +685,10 @@ jobs:
               if not (1<=cap<=10 and 0<margin<=1e10 and 0<=buffer<1e10 and 0<=fee<1 and 0<=slip<1 and 1<=days<=365):raise ValueError('Invalid inputs')
               if '--test' in sys.argv:
                   margin=1000;notional=10000;test()
+          PYTHON
+      - name: Engine 8
+        run: |
+          cat >> fast.py <<'PYTHON'
                   assert settle(100,118,0)[1]==0 and settle(118,118,0)[1]==0
                   assert round(settle(200,118,0)[1])==100 and settle(50000,40000,0)[1]==30000
                   thresholds={1:[20,0.3,1],-1:[25,.4,1]}
@@ -596,31 +704,78 @@ jobs:
               if mode=='demo':days=3
               start=end-days*86400
               dest=Path('results');dest.mkdir(exist_ok=True)
-              with tempfile.TemporaryDirectory() as d:
-                  tmp=Path(d)
-                  try:run()
-                  finally:mapping.cache_clear()
+              if get('UNTIL'):
+                  end=int(get('UNTIL'))
+                  start=end-days*86400
+              tmp=Path('prepared');tmp.mkdir(exist_ok=True)
+              try:stage()
+              finally:mapping.cache_clear()
           PYTHON
-      - name: Test accounting and strategy
-        run: python3 -I breakout15.py --test
-      - name: Backtest
-        env:
-          PAIR: ${{ inputs.pair }}
-          DAYS: ${{ inputs.days }}
-          END: ${{ inputs.end }}
-          CAPS: ${{ inputs.caps }}
-          MODE: ${{ inputs.mode }}
-          LONG_RULES: ${{ inputs.long_rules }}
-          SHORT_RULES: ${{ inputs.short_rules }}
-          MARGIN: ${{ inputs.margin }}
-          FEE: ${{ inputs.fee }}
-          SLIP: ${{ inputs.slip }}
+      - id: list
         run: |
-          python3 -I breakout15.py
+          python3 -I fast.py --test
+          python3 -I fast.py --plan
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-fast
+          path: fast.py
+          retention-days: 1
+          overwrite: true
+  candles:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        symbol: ${{ fromJSON(needs.plan.outputs.symbols) }}
+    env:
+      SYMBOL: ${{ matrix.symbol }}
+      UNTIL: ${{ needs.plan.outputs.until }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-fast
+      - uses: actions/cache@v5
+        if: inputs.mode != 'demo'
+        with:
+          path: market-cache
+          key: b8f2-${{ matrix.symbol }}-${{ inputs.mode }}-${{ needs.plan.outputs.until }}-${{ inputs.days }}
+          restore-keys: |
+            b8f2-${{ matrix.symbol }}-${{ inputs.mode }}-
+      - name: Prepare candles and closed signals
+        run: python3 -I fast.py --prepare
+      - uses: actions/upload-artifact@v7
+        with:
+          name: candles-${{ matrix.symbol }}
+          path: prepared/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+          overwrite: true
+  portfolio:
+    needs: [plan, candles]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      UNTIL: ${{ needs.plan.outputs.until }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-fast
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: candles-*
+          path: prepared/
+          merge-multiple: true
+      - name: Compare portfolio settings
+        run: |
+          python3 -I fast.py --combine
           cat results/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: breakout-15m-v8
+          name: breakout-15m-v8-fast-RESULT
           path: results/
-          if-no-files-found: warn
+          if-no-files-found: error
+          overwrite: true
