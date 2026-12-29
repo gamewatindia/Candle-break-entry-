@@ -1,4 +1,4 @@
-name: Breakout 15m V10 Net Walk Forward
+name: Breakout 15m V10 Compact
 on:
   workflow_dispatch:
     inputs:
@@ -73,306 +73,92 @@ jobs:
       symbols: ${{ steps.list.outputs.symbols }}
       until: ${{ steps.list.outputs.until }}
     steps:
-      - name: Engine 1
+      - name: Restore and verify V10 engine
+        shell: python
         run: |
-          cat > fast.py <<'PYTHON'
-          import os,sys,csv,json,time,re,math,urllib.request,urllib.parse
-          from datetime import datetime,timedelta,timezone
-          from pathlib import Path
-          IST=timezone(timedelta(hours=5,minutes=30))
-          def stamp(t):return datetime.fromtimestamp(t,IST).strftime('%Y-%m-%d %H:%M')
-          def parse(rows):
-              out={}
-              for r in rows:
-                  t=int(r['time'])
-                  if t>10**11:
-                      if t%1000:raise ValueError('Non-integer seconds')
-                      t//=1000
-                  o,h,l,c=b=tuple(float(r[k]) for k in ['open','high','low','close'])
-                  if t%60 or not 0<l<=min(o,c)<=max(o,c)<=h or not all(map(math.isfinite,b)):
-                      raise ValueError(f'Bad candle {t}')
-                  v=float(r.get('volume',-1))
-                  if not math.isfinite(v):raise ValueError('Invalid volume')
-                  b=b+(v,)
-                  if t in out and out[t]!=b:raise ValueError(f'Conflicting duplicate {t}')
-                  out[t]=b
-              return out
-          def readfile(path):
-              with open(path,encoding='utf-8-sig') as f:return parse(csv.DictReader(f))
-          import io,zipfile,urllib.error
-          def archive(symbol,start,end,kind):
-              data={}
-              for day in range(start//86400,end//86400+1):
-                  if day*86400>=end:break
-                  date=datetime.fromtimestamp(day*86400,timezone.utc).date().isoformat()
-                  url=f'https://data.binance.vision/data/futures/um/daily/{kind}/{symbol}/1m/{symbol}-1m-{date}.zip'
-                  print('Binance USD-M',kind,date,flush=True)
-                  for retry in range(3):
-                      try:
-                          blob=fetch(url)
-                          with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                              files=[i for i in z.infolist() if i.filename.endswith('.csv')]
-                              if len(files)!=1 or files[0].file_size>8000000:raise ValueError('Unexpected archive')
-                              rows=csv.reader(io.StringIO(z.read(files[0]).decode('utf-8-sig')))
-                              bars=parse(dict(zip(('time','open','high','low','close','volume'),r)) for r in rows
-                                         if r and r[0].strip().lower().replace('_','') not in ('opentime','time'))
-                          for t in range(max(start,day*86400),min(end,(day+1)*86400),60):
-                              if t not in bars:raise ValueError(f'Missing minute {stamp(t)} IST')
-                              data[t]=bars[t]
-                          break
-                      except Exception as exc:
-                          if retry==2 or getattr(exc,'code',0) in (403,404,451):
-                              raise RuntimeError(f'{url} failed: {exc}. Check listing dates, try earlier END or use CSV. For missing Mark only, binance_proxy uses traded prices instead.') from exc
-                          time.sleep(2**retry)
-              return data
-          def download(pair,start,end):
-              out={}
-              for a in range(start,end,400*60):
-                  b=min(a+400*60,end)
-                  url='https://public.coindcx.com/market_data/candlesticks?'+urllib.parse.urlencode(
-                      {'pair':pair,'from':a-60,'to':b,'resolution':1,'pcode':'f'})
-                  for i in range(4):
-                      try:
-                          with urllib.request.urlopen(url,timeout=20) as resp:obj=json.load(resp)
-                          if obj.get('s')!='ok' or not obj.get('data'):raise ValueError(str(obj)[:180])
-                          chunk=parse(obj['data'])
-                          out.update({k:v for k,v in chunk.items() if a<=k<b})
-                          break
-                      except Exception as e:
-                          if getattr(e,'code',0) in (403,451):raise RuntimeError('CoinDCX access denied. Use CoinDCX CSV or explicitly choose binance_mark for a Binance-only test.') from e
-                          if i==3:raise RuntimeError(f'{pair} {stamp(a)} download failed. Check pair or use CSV. {e}') from e
-                          time.sleep(2**i)
-                  time.sleep(.2)
-              return out
-          import concurrent.futures as pool,xml.etree.ElementTree as ET
-          def archived():
-              marker='';names=set()
-              while True:
-                  qs=urllib.parse.urlencode(dict(delimiter='/',prefix='data/futures/um/daily/klines/',marker=marker))
-                  with urllib.request.urlopen('https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?'+qs,timeout=30) as r:
-                      root=ET.fromstring(r.read())
-                  for x in root.findall('{*}CommonPrefixes/{*}Prefix'):
-                      name=x.text.rstrip('/').split('/')[-1]
-                      if name.endswith('USDT'):names.add(name)
-                  if root.findtext('{*}IsTruncated')!='true':return names
-                  nxt=root.findtext('{*}NextMarker')
-          PYTHON
-      - name: Engine 2
+          import base64, hashlib, lzma, pathlib
+          data = (
+              '{Wp48S^xk9=GL@E0stWa761SMbT8$j;Dc5zY+V2}n@VT6Qap3*G=nO^)lE@#<`?{Dvl^-rOI$`)a-=u)YiIcliXKF)quF?YxS43}Z(|m}f-H{FDP!JwU)&fskL$8AVA|^Uz>HmTL%kqpsEqqf;0zF=c-MPBML_2AZuPp}1-__~FO?Hm>b14RQO9AMHIvBwn^ZiD^&|503nNM06bO2zV_S}y$oV`pnY5@1X%WAzcr{-aBI4C`cjQ18#W{r-94RCr?Zxr`6j*}@IPMn<_F(cYg*HCw-H*U2Og&p0^@Bv@i`d^L)Pne+RdYVfx0mX1$Ui_PhVRlDonWi5Amu~COVbaD{x?}GeZN2-kW<Q6P9(iBahm*~XXf6SlARo4$kF*xFOY1D7s0fuQuREr;_~rFR)oUT%7ANH`&ib@jp)*Pf@}K0A%HjW<MKo>HelZ~KM$QG+GbHBs<=T18>&97w<F+>Q1XcwnJUc)PB1EufANg$M?3sH#cJQPx?{l=Si)mRhW9Sk-h2AzdOYFR4G~ICGgn)x#yLD5*`P8F{!p5rt&@C&jg{j&!7d`*y#|qdi6(mmE%>=~ogu4n{b8Sn|Kc4+)&;^Hygo$()yX)2qF~X)3Hs3Sq@M!ipJB1^gzY%D&Ko?gIzJuO<2x!cQ7%vVfkad|3?CoJT|C-ZJW@G=BFYf(i*!O7hC^2KUQ!GYtQtykr*rI5Ka3W3`hAFCPN8gNlA*xbUhCaQ%efG};p@6@?rZ0B4PO%>cnGq8_N|No0>FAzx1jTbdm63@>aoA;a>{&avt!~kh3rgRS?7JN&4H9SLYQzZJ=K`qJX^8m*>zB9=F1C`yjZE#zp(+$z~W7HFEW?veAx<j))j=}qoPm@M|?ehbL>140>ZDk4E3Pn5y%wq1?x?W5QQz6Bv$2ixm*7$YjHK;Gk`Y=WbH}U$O+(7et@rn&WP%Cv!+SN#a=|DJNJkfFAU!`e-KVs8uCp{04wZYtG<>PJ$6z)5LPko(){nhbA)zJ&)`nkLC8Yi@+a&mobANvW*c~nPF5C2I_+gm(mtMN^j6krSaEi)<9?>CMoG8nq91i1ZJ>rs5uElE#A@!kZ~azo&F&dLrBVBiWtHsg(?Yn4m~IAP(t*e0tIxQIFCPr^b9ttL;xtwl(C^?!$=bVim=#H<*MbbbnO1x?I3?8{59nl3Ug(o^LR(F=OJ}vjEd>MTqDPwD00f!qqMRif_<odtcmviWFcRs=EhQlIXJbV69IB$!2K9a`sct2=v9*2y?H^&dA}jsmedW#+i|L!WscWv>itf=f#a!p^+5-l3pNKVtm=yKVnwF2JzzME`oj0(q*Mp|9-fXS$m)QpwL9p|p)tirmIV{@@e9|(tZOi|f>szIM`jI$XQ1%I9Qv4!V?q_qvrYK*Ec0_rmq_%?9kcv|>EIz?8Wk#TX%?Qz3c{6V?BD=Yih6a5C=@Z9R4*YvpeTjK_-!SgkTDhSH&pt0*Az2pBZ%-)LC;QQQayybg-}Xgo>(T*Bshy1geBG&W3lPWI'
+              '+or3|Q9+KBzlsMKt=l9ndUQbF8<6n8u*4^tZ~Zs+L{9b*6h$HQl>DHrn1ZdIW@{+`E9egf<+G~}onN&6V{c&$bsxyC8QNtt2@qNkJOCwjq~OHWFff^Tx1-IFtNpe}rnisEcJBrO|DnGoICk`$@!o4O$ln2$9W=YJu1qjlxoA{)4eAMa@+Vsm(#7U#h7qb;aPW>J4Gnk0jcj3B^;=%ifWg9EwYy(xEa68m<plMGWhdUb)q{WvHK)efOBSjt0BB!%X+d_&L};V<uy)KB7V{L8)qe7?!fT>8@8754LT{ok=j5~B(3r}Z#xdMbjG%e5b(&ncDslfO(?Gw-`i&7<wDGLnSfW)vj?n{T&04KdkvKvlV07njABzwg@;|fNh1H_9PnCm{exT;!!vw@3foe4xryo>JZ1YP}){**jesccb4`Z5H88gZ3xo2+D?^yTYo;SfDVmkOK!aGIF{U1K*2797E1t)9?ZPQj0)n4kfJ4w)yMra2$()k$9Jyc0tJl{uB7lvY@6ql6GL@*(($hj3-OQTssxAsCCKCtm&Fi5sJAIGKsp2C4imk5(OvC_q{KSc^Lm)m&V1oLUBY9g_Pn~QcH9O&or-pPVhi}(1&RSdSc7<tyWq2@A!@#5#<P9@Uck{0&VevzI@GOMJdG##yma8lHxpc;k>1Jp$oQCODrdv>lZ^1@q2Pb!AWWy=u9vlOTvOX@y8XyuI2(-YsbZLZzB>pH8`8!qS5^%CZqvMSd6=xI#Hq0G;gt;M*!3sP(r)up5VvKaBxt$**ip}1!V&G7$2&Q^A1v{JB67%tyb18Q|-tclb8{T`3fBE2Z!bzn!lGm(3;Ldg3ZK1uhdle}+TWzAP3Q~$q81(I(?sC?cvaTR{V+Xd8T7|o=;TPi?c|2N?1uuXR;?1MHqNrwA<c<+Kqn@mYb3q@e?w~3kr-y2*fuvY5VW8_#W4J*UmA3^dHv7cqCm-JtVfjN(s*li;nLnHfA#99%~9LF5(UbOB4{pAq?>b-@7#;T#pfN=4!no~c4NK^;}FfkTn&PiFZ>-|NKZ0iYcEL2~y@`)U8s^Y-i6QpR-QIrsKsUn`B$=3;JolcdL!jkfIx#*vq*;in=^uaLYzF1DgYJUy!&nyGN-yCtURd7bOvzp2Tc60@TejBVU#C^Tgdhuygf?CR4XO87~!xcEElqi!-(o}{B6G?2qGvE4ImR$az3=|zZZI;k2QDd3BnGQ!N@VaJq?k=?xhdaOSy!%KRxpxuQ+niuOv<{&1U`dVjQAp5Pj-ICUg)#D8dN^9r9<K6YVw68Bl7!jaJz0$D_!ghUil1Sr{E2@6awac!Q~c=2vCa`o*dd6GR~s5d-8xbzz0{P`!PP6R1y>ZK`sJ9im^Gcccm=hFn(fG9mFHT6vSo5QPKjoqX{4JN;x;A+!6W#a+aMYTn9f(dm^8F=+|MBYq-zZGo~7^K=Q+{fB$EwOTpq~FjYezDH9Qxrz&om$`=un+VZ_Q}3UE1$gQ69MdM{;<U8nR{M;xxN26O!t8-KT2'
+              '4=Gj_7Fuzd#_qu-O`GRCyvUX$QHXRyYTAFuC$vY6u`Dyo$Bgt7<nKm%d;i=xY3PxCKsD2pgV=yFme)A-lYl!sZ@&qH-eNsR?0C<}2u#{yrA*0E&%HfKX@rdqNJcBz$h64>#>>8trORjm3gk{Z*k+lm587TSVBathz>1BG*UIp`Ra?Ov8Ri_&*+iwll01mIkUS4Q<i_~znVle_SMde&0=xRVzHZv;w69n}cm{4Ym3k=JN&L^T%Fo=+ZdH5{3>yg%eY7OipKDPFNYf23<{nBUnIT6u(~%IRO;o5><13){lki8oy^vWSgLwcEINT3-0?9zsC`Pw7&d_=-B>pWE*r?EAKoYX%G>5&g4yJkdj63T`AcUeMzX{-{fd*SumB)<!<OAaHhLtv?pfn_}0%cVZ?uQUe)@ywnhubl;3V20U0CAE&MUJB;yO$$bt0L!(YXdh5UhXL`z$V**YC}z&Rl>m`HJvAjy(4=RiF-}_pOM3THxznBu&)!fME7yRX>6}xwdAC~hN;OyEoAnB3tcB2^-l8wp*?=;ASNdCAiIde5x>z+T1N5r82M%vO<&Rav{nUS5nt~{Fsbipm}<g@nBVC3X613$?ox~1MmBHoiO9?gsMl)ES#Js|%JtOXAsj2F3(LXPC4Vm$2$(qybZxj^6-jzj{PZc`K&q!njNVk2*I&z>sArgScT2E0NZ#&#;Z$%SHoV8NiIzHqb3A*PZ@4yN*DB#rV8UQy1j;NHcy<AsHR2%V>N~YWXz3eGb_7XHUzp6t2+wPK&H2*j)5Xo2lT2jAMpI2lfeJBTPNaQjmekF_pj<-#rj7fdn(X7LY1=yC2|1D)bMIqt?0!BEwIq<B3C#;a?e{-35gsRq`hi(aw1bqYIgF0;7W?&@NX0VP4(fAA<3QMKwmOGv*SOT-)dt1~SV~3Q7Ni$u42q~Q<cG^Qu+-Gal~(%j=PT;MQlLr5JY+Z%OC>D;qFZXP3KZqodGq}C>1+Lbh2<qz7h;a_y`zG}8h2tLw<VMx9xP;pp5%Fm*0n^n4!C2@9%>cV+1efIm!Gt;`2-XKbRe=e@nh4hup|H|+WEPzHvSG6S0@aLND3MQHS!uFS1aAXcQ5#O4^h9`E<*T)Mr=SOX?G5M(6bs%D_P@`{MGiE@oiZjc@I;CPkQsM@%@pi`p{`XaG`x$E88%xb{=g~5Y16}v5ZHXp37pll&~^J=z%m<PxcK%MHv%zO(9I;?d7Jen=MIO!6a}uK?tcs@IKvCcU%#A1R+1LVsY-*>AiaO4<avWtE76c+m4{dMMUd>26@}<lsd80zdS@>_L^<Xd^b;}$+sue8BYPE8OH>em=O4KcN>x!jU-QJ0MRSN<i{?%LyOf(bQ%umSH}9|pC|vAkxi>|406pFyfTJuj=+=DXvEV>`7h=#AfGx5@<2Kuon+vBV0`#ig7yIBgo(h0AE=R{#H*dAi0fDGL3RFd$Xx_>Kfp^=GAZ%JMhBjaeN+sl3`NeGwNCY`TmMMKaFc{VLoJuz*DJ7q=ee_8;IuZ!'
+              '9;!XwrQe#eui)SZCpL@BuhD*{j}upXi{8L2*)KoxD^w&9g+FIz7-rN(3+KO|lIB8@)&rtAjAejq?-BA0r}(p>ms7<=zHN9ienS_Y=$yjjR!*OcBC<A&C=C<xN>`gG@)Vhc;_CC^+*HL2iglyA1LhFnhD?BwOOqC2IdWK)o`Jvv&N)(G&p^GHh66LkMAB_W0#s2|FGC(x8K{Q5t6?W5Vq(Nr!fSIMHp)|=XfP$l(YIizQDRfa{p3$7D077MK0_obEc$3pk@n~DO5~E33Fb%;V#S)ljdJp<-rI`91dk80wB1goY7(a$Leu!OVR-A(Wx@Xg9|vf-leF;<DV7Mr<rb{Ut9lXs{v5h1Eg=mHv8Ny6eU>Aon;_Io_;s82Mpx@ufVGK`cK%x7t(hP_0y_YtLZHJhB)`_Gc{7LeD|E1#CPPc=E-zAK{p-W%wSBeh0{L`Q8IMh#Aq&Tl*|ZS3Ok|Hv7;Ii$<h<kCQc#Sn&ix0-M;u`?pV8OxR`FHR7(Ref&t+LK;)&0ZnlhqbOqfgY`WEbA6+q|kD^YYGH;(388-%GWX&nhX0rW(T0#3Ae|ALOVJ%A<h_pQr*clR2EX7oBrt^V2#edS@5p9=ZHc7Qgg%22Uz@5phurL}u-Gn4I$ji6Zcazjg6UAOzRa)t>d%Nc6CyKmSGL9GQD;lQ+|0@5L44o~7Jr~5wx8(HD$q9#qI^h#pHJ}-H6v@XYmOt)?uDQN*a&#*D9qAd2q3?9p_iJXeO1hkX=5r%A=?hFmAON~w+8um<gpr^rOMYMfZo6!tTZ{BzS=xVwbd`9S2DB=|V5|}s?zg;xQ-*SU>Y?9G=RAxY8Eh(r%E8&=nkT>nJ5&)dTs>yCvQvUnsjmulo5{jZvPN#FP?!gWYgXp$yPC@N6baF>OENDX~Rto$14$0&Lm;}U`#wj7zCsqNfn;QaV2a^gGZlcw@#N^Z3Y3`Pp-Rj>L0pVG<B&ERKXH6-nmJPrYA}XWAAvuKo6Em7Zt{{x9)&-a4FFoA($AQYpt+<N_40E3kplj6!boa4)dmqt^Ce|Fpr;^9e>ZA7mv78}9CU^cUao0!9D6Ho9HfPZkoUBN{;9y9DAj-ixMr=_r#RXa{K6w#z8ud5M*a+=SN8@->0Ya+h;g}mVwGItL%;5eZTB8k+<2$(#MBnV$J60~!f3(6ub8YD*gkL)mwirYDj{S;IcQhUQQ-4<FZEb;t+VL&=ItmzMflt}cAd(R|ij?njk9jN04fUXom<tvlMcn*=T;`zb+PJ@=GYr3_D`w@GglJWbn-CbJncplPvOSl99RXtMX&1vE6W%khtJkgVy=!~&R71);q@~^IlaKvbPu7VdetyD-g51HwY(OTvp4fZInmYS^lNuoAnS%8<%xR)sdhe?g$7TQcj`Zo~(uPl-OjIkgplz1W!lbn6iTT6^F|pZi4G%vLY)@bvCXm$2I)OMh5|(y~xEuIITuG`3?7qj6Uyl8vQ*J6Uod(ipp>^ls&Iy^sLauD&5SEd~)6YWyPF!^@ITbSk'
+              'Mx;V$VD|{PM!l#_8;!rG0c9L(SKXyX-UF%{>NK=}@QuHITX9eb1SVxE<0rC~hs|Iz>nkIS)+<J8Hrk#*X!E#I5lg?ud)kk<#m?9hEB3v3S-m#*L0)lV6vz@4nl361Gd!TK!Pb;;XZFR2973N22A?L|pUYn8LQohY<kyMymG^+S!_aSx3gl4~orZcuZapD_QbM5$75;|=KZZ=`gxnKvHfG77$8S!3)8}S2kmkme2F}j^55*Q8j8~!UpcuaD%<=1Ft1Xqu<wN_znxwj~#aH{A>;Vt}VJR+x!&Ng|eG>HADK_{AA<_$V>wj#V$Sju>ikUJ&+dNXp_eJ>?YEc6~zgx|m^}lEAVTsX&_u<^MELGgvKxm~-jr2(j)XWeiS)08z&b@f&t(ruS5TF6ow}kYRe6ckLch!cn;;)1b+@FhYNnm4RA#NtgFi&Eg(|q0n2Y5w-7%%Gp4&A8Di&F8LIGZ&dRAy#!sDEWJL~}60BF5@CQZnC{ChM`0B^V~g6@ly6sTa08#V=c(>N8;u9Rw!@=zdYKU?_y<`O7bYp9B{}8kAA(AAwn`$uCs=T=!7$Y58w*YtonSw^K&3OF@sQKD@Pl&WGfIu?{*AIz}tV-z*>$RsDf$Ka}2(uFshgWS#@kdi!HT#oh>{Y-`W$Iq20UK=@3((w|$b3;Hwskp^qpntzq%4tkO-cXG-y>x&p^dB`CWPxHXNd$-DDlaPvIaTV6L%wk-YX|RC^LQx#mmVmmodEgGxv4u5QZS%;TIlT;$R5eJ=5IreGb%IT~bmEdGdSKVUd_@cQuWuF$JBA(+eFlTA-nJkt1uR;TrpH##oLzVPooX5uT~03d9!PaEjKO=}X|Y20WGDiQBTwGmH)};`SO0|<>OauaQtaojgt>(x^eRRwO_L{t2KCo%vy(KEkuA}A=>i|xj)JUY;n7lMu$#?TLX;Gbe?Bh7_-DK`6tgTTuH6YCibBrv*Gb{QWR!}lk6Z8q&#-zlj7Lf5;w<l;0#LYCBsVRw@aUp5^)4lGNa&#A!?9}kYtr3%Efs8=A??Q#ibvSporp591?EESLs$rJrk9S4$KQ5f!rLgZk+_VNz)xj0DbWlZH$>Z^;mWR`8BW8K);WThLM3m4^S4lF98W#Hf4*~0tBiV;KSu#SeZR<!Aw~KX$6NbTskJ!!;&w-*t@w>J>`PxP&nA=$gOAE>yd0Z|Xfp~}rj{lT@75?Yl9bn*lRgG7$+KJqvZfsb&tzg%h0b;blK)2O1EqKp;8GVZ7-}+mD~sF=Up3_zz)b$t&d9vKN-DYm0?Nx$h~X*aD|?W5rZ|9d9eqAZ#Vv!e?B-jBR4I_8aSu$@VUBu73F?%01eTf>mwFO-Nny#B(_bXE*jk(xUR3KP)@HxCY8yIAO{u9Z>uJaO?dVCbP}8|HvmFoW`~?rw4upE6XKh+2bKC6Z84K&M&(!Vt;^~3W0~<nACs{lSKSt2&+++DTt0T!McFS^~4yKI=F5Jz}f$kW2N-ocQA{qLPDQd7RrKF|5L{Vsv-All*'
+              'QL67YN>mH64K>L9nj1N!I05X!k)i?d4yOjAumq-H0MlZ+>bI8;Y|&wmCOJJ?MMVzQcEP4+5Gg^pG7O%CO8IrNz6ghs`W6P$Xd=ZaX!(#D*tECC7GN}Jf(fGUE)fMd64wpqJ<lu51H#ngP=<29-~8Ps^Ua=0wKcSf?LD57;M_aiwe_0hK!UWy4E_5C!URtyg;Ab-ipbhyYc#o&cq}vxcdTm*Lkjn!0K<AY5iDfnGfkmG;F!tI`m8uH{t!9c2OxZ$X|jOpO#74qO6Z6Wi;B?5^M(^tIXw(fDs1tG_EJ4+CTfD6ZXYmWU;P_eeSK8%%7aBuLV5BvTm*g6JZaSD()!ChSb{1L2ezAq;V3Zje$9P4=9uyy+Vtv=(5|6`fW?gV5Y@bWxZ-5TgTA)yIz1ZU`d64G7U{lR5uEbz<Caa&p$SASm^87N>LU0@F7aTz<*XgRvt?X$S;nIo&|xRTw~SReyi8%>6$YRSZho=+^OBA%&tB6X8j0wKZpgw<a9FBu@t=}pi~}eSIQ%!q@+f!O`q4^_L~>vXc%cpQS_34ofMKNMv;LeyZm|}L_F5j|>e!@F-l~>!GRYkMj5lG!=8<BB;ZQBPkSza~J^ZWC_B!G>Aqj;xUP8lf9LA7&oY?68rLleC930dwpNBBG39rG3K+_*)@Eg3;sD2)rKx<dK*>M=MRk`7#%ZdcRHFMOVF1Z%{B8ZjSnD7m1(DZ6rYf42T0d$_a-v`;Th^R%i(Bi0FD9FPp27ud+F6}ses&{G-{&n>CZXE;(V^XR-k^M>5RR~R~WZKe%J13BM;rld<64)|2@6m4t6Eq{0z-`9EOvT3xwY|1Dxuwq%3#j2Hct1s&$m6f_1_cP>;JKJX93M8oquR2UOv}}2;b*q-a%RO{n8TE5>-zr^!CtIBbaM=)q$L*Mncee2blY`SG)_602&(H4+h)7-*!>ZIeVEK5rgiA{LYFh|&FDciP5JvTaKlrL-f&@KUsNMo`_Ma&(m~32p+7qxx;6txAsIqk;<Yr0Pp6{?8=#xn&n34+SI?$*27LQT3*WJiUae3gIZPwzC+4`;F+1Rv6h1d-28^`VB0gDg;`(`I+AtSFfkZwAfw(3c`NaiJi`~sE+>TLxUEBWN4TAAzyweYajT0E0T^Zf@HfJDqVEl@}7NJE|QEgLpb9)Ld=)q0%s<SfE*JIx4kHj`B{=*c5)|FaHM~2!wuCluU7rsJRC6`=x$4>z+$2=$7B)*l`U{jXv5y6QG`yYEu)Uv5efTL>mv%^7FI@wOMD^*0LtWhM#63Du70O`v~Z?s**b(G|xwN@&^yhdkissVf?(lDaMc{jLe#ID$t4h@ZSESFR_s7Tp8<o~uRGXAjWw2t=W-8Dq)eL9!c4-@PmfFXs-U5F^*1})5Azs3gs%8=8*d&&w6lgpy6$Aq2=@wZV`7lXE->D#lYg)Df=&y?sOaQN&3+`r^^L^!UMQ;d1r5Y{isIL!3msM!vb+$$b4>ZUlUC5!ZT#OnH;uoc?xjjbEgCB30p4~Ha{'
+              '9S$AUcrqzVaT~qGLv-C&b5tqA>yz0-yoV!~ip=1x=veM6j;UX7FkIA}WLKNx)b73MQJXJY0N$Ju&;cHOE$53rE9fl3UGE>HYxP`K7U}0E!M5(g+HVEz)d8q<bTGe$A*qkO`%3@F3mc|43HmYQgkw23EQ+A|U@s+}uCboJ?3!qg#@v{weQMPP+xP)4h8a!`d5bW_0%;JHr4|lr^tiQe2;7>iYQz6(iHc~b#A3YJ#lA_SpLe-SM}fm`YMxcV<Jw^18eZGI2*?jeaJUcHK^yCBGXC9{+}+a0*mNn~<=A8!(CK#)J4+2y$%w@{$9PZ5L89K|ISqwxV3d*_{8cgwLqIfOjO0IsKK_g98d^KIp8`xdHro<rfTZsS6brieJLWDyU0Te|!~7RTI?X)r#+G2FD<;p*=pME4Y#xaIJ3XZ)K;ARF+-%;h4|g~ephtI3oJC=or>cE=HMhF<WTri-oe<3e-%@Z&Pf3;A4}5u;9ZJ7@%a9yc{Cd%B7oZF%)5s7ZsYd71PJ()F9CO9>ia!XFKo#K<&Lo$IK~?(lXWpvL4lr(d0)0B)jdX?ez(0~hki52O)ri9B-G|azJ@<d~InL|pz@DqmH0-U&5jH|w8vIxk?=?l0RlYVvD_ExGBBrwchKrIpUBrQY$!TH1t680Ou046xCAL9G@T00d#W2tzBP;tJVGpDPUS`D+9-?43ZJUhF>GbRt>66K10NgKA{8wGRclrEra8{t?%+RvcohC%|!6Hd;^5f!D-z6gw9+u#+RqmZo-*no5_%>X1tJBjvb?8eEJ_)U5i6&oTt<Mm#m(N9Fxg-Kq(0P2V2CszQ0<?{QFIg2~bKim{5$GjlXrR~0(^*sC8gXm<D)TPma(mI>D1x=X67uFuC-ko%J?l~`3cn5ywLH-GasqFeN%dY|o&Au@29vwBIw4fEQ@ZltM%x)Vt5XrtRs=h~bOh*L54n5W8PdxcmvK(X+c;B^z%G?f!l{DAvXT`4;n)sI{RSfC;+Ay0qp;F+i%B1|(MscQ7+NKyaONJa>C7ZOK!1@Gt|5W8v1i@nuq8>6;7#l(6J1V+%4PsEa@n*jyda7{65?dIR9VCHczGhASP^ys9bx#f%SSqxvL}`Acdt%CIAUcassmnaDb;SBEc&12tSqZ*F;73Ay|I)I9ypBr#iZ!z*fqH;O!ZgKF{$7z7V`n&&o{`H00nKBHA3vxNhxB^H&@q!`A<8zTj_C&>dV!%Hv*2qedYoA8lH(LApS*5?E>n61HsIuH?F!I??$0CEcTnQc@bzdOevdTciGKX$N-G5j+`o$Mak~cqo<_w{j^lY`KQI0)nU_=Yg(OKu7^y6G5H3ZzJz?X+!ch?Cb0YH(#1M%s+!KzQpYV$^ZvPR>Jw~a|6(_f2qAu!gZ!hAyk(dNO*!WmUyq;&)z8{w9Y?eK>I0e<A-Tj8`BH^XQFw)96L@3%v)~iiE%S^eTMch)6sE)@G&g=?M8`}oLq~w6hOEmcoLmjsM1M%Ie$GJ3T(~Fwp_0Nw?r2z*mD4PT'
+              'P~q1dh-v|h?x_%L;Rd#<jxmGtzLKELH{n)Nd`!l(^e~N1&iIptqUycn95A%d`wodIACWOWFKm{ymvA`8g7QShf!Ix+H~L-sVYzD&WYFZk8h|TDQBP~%78s&$hjG-pVVfz))!|0}|Izd~+Xl4xONnzg<{a`!9evoq*1B(Ff(TFk1?<oJe(+nKIIa!&Ye}ycwME|OCNg9+*c@<9d6HfYLh42C?7V{^LEdvX6mw({m|+bKEuXxo7iqG`Yy*+-Kf#255ZH?h+8ydv<?CvitXp9zWZk-l?Tt!!m*n+8_0v^vZ%5k0FvUc(82mtNut5jlB0$;_LZ}iizi%O1q3AH3^!4A3wWMKi!3GQ=3HeWsx4vsncQN%!;x>ZR-VGdMt}=X$dWcVm&1zQ{d4tg06L8~KSs1bhZUL*V6T-JCu^;FNSOfC-8OPidEy9T}ym1uFHh{%Zu($&x!?D8b{BkQa(#TiAw=}vRxi4;TuCFb2nFMtQjG{=5kThw4L^OggrhD>2-{f!Oe1%t&dRxJe+)DI~KXe!cI~;Va^`7f-IoVLT;$EE(1Mc(mRMVU_fTB{GZe=pU(e!k0ptDb<W`Pf$++JaF3S%H&vC^J#tsn4URzIUhpYU9b!aFy4_JP;)y*u`_YM+v5CxP&ZqtE^>cQ8+Kz&O@aIwMWfSI=5GDC)HUcNCht#hB?IAZASO{6SHhxKb5*?IzZ}+7D!t%o@IWfs~=Jgws7@J-}LwJskp{-D7yZMG?hf#=C%K6&jHIsE-2Yvugx+h*Cu}^2;f;o@=gr!rc=h@RiA}g^BnlK6}((2+(dv<YW#8-5^<;S$)D`wCy@f)^u;Hc0$c2_fjo=(sgeUT0?O_A~Hej_tE{V=&7Ma0v3VFCL*wA;N2VGmss%1%+Ij7DR(AEOux?rKkr^d)lkAE#g$x=N>$di%{YyG-`;oQ)vaI?h>(pwYW;N;jL$Do0m2aabcUUY%@$o-jCx0enc!OG1PjwjgsF0;<4LStcF^ku@a5tPunQLyC6KFV4y$hVv>k4HenJn)TUbC5_hUDWIQk`qM)B-VV%$?7eC-v6S{t_~9U}c#Ah_HJ^{%MY^h^Q>!4IE6C1v>jzQezzsh@nXQgDLA*4F5r>q$?$=U#td#nZw%-s*AEJGo!lMz*A)C5nV+y%YyvPDcjvA9fwTj=u~R*R={{8sQ`Wm!*0q4m^C?PEO#f>LFIdn7>n(Mb12-wbZ`lqAF!vqpiaEth0-+$~&nXi9lWUhz3e9{|J~0U7LG|C|&|WWWp9xFPNdFmGqkIpD!l5oft-J)?5Z~!o5kz_-(%S(eVGUC0!_CRsmA<jw}z26i|SW(}Pv4+z3PHBW^CYUyrogq3q)UKAH>?nro@atQsc@lIX4}`f-yIwQslE=Ngqet4+`==m4t%6`<}s<+rQ3of=Ca9$T%ZM}n8tm`C7lkKPTey@Qw9B(VYq?1??xDi0s*gUffuhO^Y-<4Mh+hm#rC$rkiP786_Cn7Pt8@ynZ%JT_t##6dNHkjfC=Oh9uX'
+              'a+14_<A@Z871JFl)KnexzYU}Gzlv4#z~h~>AP}nZMS#t9u{^ckg&hF*Bg>SpVKSr;mR)5uMSbW6{r+@9n21N@b3Mdv162UM$y1i}IU`TQm-Z+<GLTkh=`t{oV$Jb>EpMv>*awj>WY5V~I3Up*8T>AT70L|bKN0=^V<F5S&2rQg;AfyWNUubk%$|gwD(hd9B<;J8!%zEsHoLMK<J5iw-8c&OTCM_HqN!ZrMGE=28OXQCYj;*_-yq*ld8p&Y;0n5O)D*N#IOs^l4H*NF-(&9W_O5*|gD`6~&+gF{*GMU5{snZV5G6LWz&6xlpw9-6cSR?ZdTy&c;wOkTUr1~n1m%f;!402R${sY+O{aLycL5mTVL8c(H~53^+RFTP0>tg}ce0{Hks~Il6Xvq7<%;y6h1e6GCVue>Me^U5K9}9+Zx@&ueNJq$S|A2lwK;VS8n7R<u?858rH9p)zmsSTkI2K%F7S-<@|sxm-Y6%Ey@}0^9-i<q`uen$KImk4VJ^27M2lIx>{tZYSfYy=_^=hWLr1ih(Wkqu$)52CtK}J}+!(*&+HTCwq5(x`eI%sjR7$;o{wBjW>20EOXLmcUL4Lvpz^}SRYa<bJZdit|#za89B;7$D2N1akW5ErkgCD(~+Jo8qOqflITELs)^D{CWdAl9CP!UOX&)#Zl+eg-w)MD1!mVe3jgVD*ITr3PH)D>w(+xwjEJf$~85Q%;zo=%8uPszF#tBK2>->=`0CvAR|wBBNaA~lWfFP8Ao;l%oO9CzN**d}q9wX|@E0NF@>=mMBZUy9lq6bF);oHLK@#coPTNY46nJX@JV$G(!c2-VHC#Ufiu5B(XiL{6Rop(v>fz!*l*;%9SG4cK8*Z{gR(koSIoEC}bvT3gqOsUJ)C8pwpMo)lwRmEH<<7R_od3!Y+hC^5yEb#aw(Z5sL`ml_}P7=?N`z3C;MZuWZxr_P|VsM)0We~ppj{jSEmc`>B-s&5T6pFDekY|<SJfK2dy2K!D_l5zQbD|h)@N(TvJCp5s=HQ)+jYCwRp`N%lAZ?xNB5m+I;a{o&(T%{=D8d;1&DHm)y{~J9(A7y6~HUkBxXOyUqn&`$~^|YM*KHl@vv_8l9O6uE{F%=HpNj-}2KF~z566*mRYBr%^Y&z|&sh6GBz`vP=X)aofi9!0(!->8V_6uHAWE`L6o47m0yTOxvN3w58ytE$PQs02CUpz?4LaU&qRX&%D@ofQj07uK=W1@?bfbv!4u&|rJ$a6J+@;AGVpxQjQ6=a|x-kJiDm?K=8l3>g#Inm4P?934d(Qr(exTXxZ5<<8CchY&LkUZVevzi!Apv=K~CD)exDSd^fZ^gv65!bI}Lk1e7T#1t5c%(7oR7WCvD#ZHY>&0U_;FUzNL3!}i2=a?tA@XM3a%Xf@cI=#cslOP5a)kZT@Xuc-kZPKfB&*>OaR3QXo-{&E8F}O*PzgRzF+0(7Shnc($CY3g?AUUa4dBAZAsoMkfGB8xO5{WjC4d<j2$0&LK<`)~Hsj;#;Ld4k'
+              'Kr48j0Y>|rfjmeDUog!9`O4fS8H{!4`m|gO>~oR7x>SGj-E5bw_t8Q(Ji1>HCXVtyD1|U&^R4Um>50RX^m48uo;n&*#`naYddYpi`99-f(?%%UATdbUrNTh?3$F@2@?=F_@`r8*y*8>5P^*wsL0g>avj7sLjED$~|I|hB^MUd&%@L_rAWc^|905HML?P~MH#-!kjYa6bmBuz;_s_1MlK*PL*=Ju{2s>sF)i<1SIa1JtJo0<GG+fa7c!@xnQ0Louajg^*DF|vM2tyH8r>WH@6+s3@M+8eLoFx1uv$nG?Z6k{cM?Rn!W1(Dwj_=>+l;A>w0}lwYa~IYOw#nAq%maA#36yRjMwu!bkaK6DFBI4ZH0nfw3~B1sjUx^-F_oEg;0+c6Qce~6lQArwQ{s`@X_`Ly;30g@?rsycjy?b>y?#Q|Y!%}ik+N3?30_D;aR-7jOLE&m$iNNkt<}0`KoV-(6*f*Y)V0`~DxwroGpn<0jy$8j#=~&7E8JbDg?tn;HuS8YzV9S%I4$rAA}o%|)P>S1L?Hy8Lk&@mvJd#(cm8|Z(AitjdK@Kbmx2&ppd5CLd#(d)rO;48YzGe_=Mf}s!%FJb>~vSis=Gkr)|Fw~l1?V|76>JE%Z#xTO?zIUL7DEq+Xg-aN(G5>FRyTN389ZHzNYo`#7%2V`s!D|P%2ow6;RF#w_RBNWqjg$n##lbkbu%baNj6)!_VHKQpCKEdI)qw_~WTrnY9R0uUwK9iz(yFR~e7*Q3NF08S3oD4dg!KXA)a2d25!gC^n!Kuop<)jMFtekd9wx-5e0fN<F<BCr2GzL)s{A4A{K@nDk#PaGOXYKyIz_mPN~vF)0gq>hABtPj8NS>H+|4SyzMU-puntb;!(dxMfGJaMf1X5J(Db7V8Az8m9BT^NgVJa8gWx*^Fz+GlupCOkQ-)6ZM2&*wW=%!m#KinNiVgwfxbCSQJZYWf;|Hofy_lI{zQoZaH6Q;|y`#28lvc0x+ggvf58S#vg1bfv(SmqzdTxf?N}b9Vfark|@%G5YES%UmLRrNRX5WyYCA)fvmStT2T|#g#!4zL7(^I6ZzA+L69^GHnIQ!^qA4_EI_!A00D?w*M<TBA~<*wvBYQl0ssI200dcD'
+          )
+          code = lzma.decompress(base64.b85decode(data))
+          if hashlib.sha256(code).hexdigest() != '0244552d1ec18bf54fc3f7d735717a41b800d4354ef2376d83838ba08f5ed3f4':
+              raise ValueError('Incomplete V10 engine')
+          pathlib.Path('fast.py').write_bytes(code)
+      - id: list
         run: |
-          cat >> fast.py <<'PYTHON'
-                  if not nxt or nxt==marker:raise ValueError('Incomplete archive index')
-                  marker=nxt
-          def select(raw,mode):
-              raw=raw.strip().upper()
-              label='manual'
-              if raw=='ALL':
-                  if mode.startswith('binance'):
-                      try:
-                          with urllib.request.urlopen('https://fapi.binance.com/fapi/v1/exchangeInfo',timeout=20) as r:
-                              names=[s['symbol'] for s in json.load(r)['symbols'] if s['quoteAsset']=='USDT' and s['status']=='TRADING' and s['contractType']=='PERPETUAL']
-                          if not names:raise ValueError('Empty')
-                          label='Binance active USDT perpetuals'
-                      except Exception:
-                          names=sorted(archived());label='Binance archive USDT folders including inactive'
-                  elif mode=='coindcx':
-                      with urllib.request.urlopen('https://api.coindcx.com/exchange/v1/derivatives/futures/data/active_instruments?margin_currency_short_name%5B%5D=USDT',timeout=20) as r:
-                          names=json.load(r)
-                      label='CoinDCX active USDT'
-                      if not isinstance(names,list):raise ValueError('Unexpected active instruments')
-                  else:raise ValueError('CSV and demo take one pair only')
-              else:names=raw.split(',')
-              symbols=[]
-              for x in names:
-                  v=x.strip().removeprefix('B-').replace('/','').replace('_','').removesuffix('USDT')
-                  if not v.isalnum() or len(v)>32:raise ValueError('Use ALL or BTC,ETH,SKYAI')
-                  if v not in symbols:symbols.append(v)
-              if not symbols:raise ValueError('Empty list')
-              if mode in ('csv','mark') and len(symbols)>1:raise ValueError('CSV and demo take one pair only')
-              return symbols,label
-          import struct,mmap,tempfile,collections
-          from functools import lru_cache
-          BAR=struct.Struct('<8d')
-          def funding(sym,start,end,mode):
-              rates={};status=[]
-              if mode in ('csv','mark'):
-                  if not Path('funding.csv').exists():return {},'missing'
-                  with open('funding.csv',encoding='utf-8-sig') as f:
-                      for r in csv.DictReader(f):
-                          t=int(r['time']);t=t//1000 if t>10**11 else t
-                          rates[t//60*60]=float(r['rate'])
-                  return rates,'user CSV, coverage unchecked'
-              if not mode.startswith('binance'):return {},'unavailable'
-              months=sorted({datetime.fromtimestamp(t,timezone.utc).strftime('%Y-%m') for t in list(range(start,end,86400))+[end-1]})
-              for month in months:
-                  a=datetime.strptime(month,'%Y-%m').replace(tzinfo=timezone.utc)
-                  b=(a+timedelta(days=32)).replace(day=1)
-                  lo=max(start,int(a.timestamp()));hi=min(end,int(b.timestamp()))
-                  try:
-                      url=f'https://data.binance.vision/data/futures/um/monthly/fundingRate/{sym}/{sym}-fundingRate-{month}.zip'
-                      with zipfile.ZipFile(io.BytesIO(fetch(url,10))) as z:
-                          rows=list(csv.DictReader(io.StringIO(z.read(z.namelist()[0]).decode('utf-8-sig'))))
-                          vals=[(int(x['calc_time']),float(x['last_funding_rate'])) for x in rows]
-                          if not vals:raise ValueError()
-                      source='archive'
-                  except Exception:
-                      try:
-                          url=f'https://fapi.binance.com/fapi/v1/fundingRate?symbol={sym}&startTime={lo*1000}&endTime={hi*1000-1}&limit=1000'
-                          with urllib.request.urlopen(url,timeout=10) as r:
-                              vals=[(int(x['fundingTime']),float(x['fundingRate'])) for x in json.load(r)]
-                          source='API' if vals else 'missing'
-                      except Exception:source='missing';vals=[]
-                  status.append(month+' '+source)
-                  for ts,rate in vals:
-                      t=ts//60000*60
-                      if lo<=t<hi:rates[t]=rate
-              return rates,', '.join(status)
-          def supertrend(f,first,last,step):
-              # Wilder ATR(10), multiplier 3. Key by close timestamp (exclusive).
-              out={};prev=atr=upper=lower=None;direction=-1;seed=[]
-              for t in range((first+step-1)//step*step,last-step+1,step):
-                  bars=[f[k] for k in range(t,t+step,60)]
-                  h=max(x[1] for x in bars);l=min(x[2] for x in bars);c=bars[-1][3]
-                  tr=h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
-                  if atr is None:
-                      seed.append(tr)
-                      if len(seed)<10:prev=c;continue
-                      atr=sum(seed)/10
-                  else:atr=(9*atr+tr)/10
-                  u=(h+l)/2+3*atr;v=(h+l)/2-3*atr
-                  if upper is not None:
-          PYTHON
-      - name: Engine 3
+          python3 -I fast.py --test
+          python3 -I fast.py --plan
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-fast
+          path: fast.py
+          retention-days: 1
+          overwrite: true
+  candles:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        symbol: ${{ fromJSON(needs.plan.outputs.symbols) }}
+    env:
+      SYMBOL: ${{ matrix.symbol }}
+      UNTIL: ${{ needs.plan.outputs.until }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-fast
+      - uses: actions/cache@v5
+        if: inputs.mode != 'demo'
+        with:
+          path: market-cache
+          key: b9w1-${{ matrix.symbol }}-${{ inputs.mode }}-${{ needs.plan.outputs.until }}-${{ inputs.days }}
+          restore-keys: |
+            b9w1-${{ matrix.symbol }}-${{ inputs.mode }}-
+      - name: Prepare candles and closed signals
+        run: python3 -I fast.py --prepare
+      - uses: actions/upload-artifact@v7
+        with:
+          name: candles-${{ matrix.symbol }}
+          path: prepared/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+          overwrite: true
+  portfolio:
+    needs: [plan, candles]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      UNTIL: ${{ needs.plan.outputs.until }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-fast
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: candles-*
+          path: prepared/
+          merge-multiple: true
+      - name: Compare portfolio settings
         run: |
-          cat >> fast.py <<'PYTHON'
-                      u=u if u<upper or prev>upper else upper
-                      v=v if v>lower or prev<lower else lower
-                      if direction<0 and c>u:direction=1
-                      elif direction>0 and c<v:direction=-1
-                  upper,lower,prev=u,v,c
-                  out[t+step]=direction
-              return out
-          def features(f,first):
-              volumes=collections.deque(maxlen=20)
-              prev=None;seed=[];atr=None;out={}
-              for t in range(first,end-899,900):
-                  bars=[f[k] for k in range(t,t+900,60)]
-                  h=max(r[1] for r in bars);l=min(r[2] for r in bars);c=bars[-1][3]
-                  vol=sum(r[4] for r in bars)
-                  if any(r[4]<0 for r in bars):raise ValueError('futures.csv needs volume')
-                  tr=h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
-                  prev=c
-                  if atr is None:
-                      seed.append(tr)
-                      if len(seed)==14:atr=sum(seed)/14
-                  else:atr=(13*atr+tr)/14
-                  if len(volumes)==20:
-                      out[t+900]=(atr*100/c,20*vol/sum(volumes) if sum(volumes)>0 else 0)
-                  volumes.append(vol)
-              return out
-          def setup(hi,lo,close,rhi,rlo,rc,vol,hour,four,buf):
-              if vol<1.5 or hour!=four:return
-              if hour==1 and close>hi+buf and rlo<=hi and rc>hi:return 1,hi
-              if hour==-1 and close<lo-buf and rhi>=lo and rc<lo:return -1,lo
-          def monthly_archive(symbol,start,end,kind):
-              data={}
-              month=datetime.fromtimestamp(start,timezone.utc).replace(day=1,hour=0,minute=0,second=0)
-              while month.timestamp()<end:
-                  nxt=(month+timedelta(days=32)).replace(day=1)
-                  lo=max(start,int(month.timestamp()));hi=min(end,int(nxt.timestamp()))
-                  url=f'https://data.binance.vision/data/futures/um/monthly/{kind}/{symbol}/1m/{symbol}-1m-{month:%Y-%m}.zip'
-                  try:
-                      with zipfile.ZipFile(io.BytesIO(fetch(url,35))) as z:
-                          info=z.infolist()[0]
-                          if info.file_size>20000000:raise ValueError('Archive size')
-                          rows=csv.reader(io.TextIOWrapper(z.open(info),encoding='utf-8-sig'))
-                          bars=parse(dict(zip(('time','open','high','low','close','volume'),r)) for r in rows if r and r[0].isdigit())
-                          data.update({t:bars[t] for t in range(lo,hi,60)})
-                  except Exception as exc:
-                      print(symbol,kind,month.date(),str(exc),'trying daily',flush=True)
-                      data.update(archive(symbol,lo,hi,kind))
-                  month=nxt
-              return data
-          def indicators(f,first):
-              # Closed 15m futures bars. Wilder DMI/ADX(14), ATR(14), BB(20,2).
-              closes=collections.deque(maxlen=20)
-              tr=plus=minus=0.;dx=[];adx=None;last=None;out={}
-              for i,t in enumerate(range(first,end-899,900)):
-                  rows=[f[k] for k in range(t,t+900,60)]
-                  h=max(x[1] for x in rows);l=min(x[2] for x in rows);c=rows[-1][3]
-                  closes.append(c)
-                  if last:
-                      H,L,C=last
-                      u=h-H;v=L-l
-                      decay=13/14 if i>14 else 1
-                      tr=decay*tr+max(h-l,abs(h-C),abs(l-C))
-                      plus=decay*plus+(u if u>max(v,0) else 0)
-                      minus=decay*minus+(v if v>max(u,0) else 0)
-                      if i>=14:
-                          x=100*abs(plus-minus)/(plus+minus) if plus+minus else 0.
-                          if adx is None:
-                              dx.append(x)
-                              if len(dx)==14:adx=sum(dx)/14
-                          else:adx=(13*adx+x)/14
-                          if adx is not None:
-                              mid=sum(closes)/20
-                              width=400*math.sqrt(sum((q-mid)**2 for q in closes)/20)/mid
-                              out[t+900]=(adx,100*tr/14/c,width)
-                  last=h,l,c
-              return out
-
-          def rules(key):
-              vals=[float(x) for x in os.getenv(key,'20,0.30,1.0').split(',')]
-              if len(vals)!=3 or not all(0<=x<=1000 for x in vals):raise ValueError(key+' expects ADX,ATR%,BBW%')
-              return vals
-          PYTHON
-      - name: Engine 4
-        run: |
-          cat >> fast.py <<'PYTHON'
-
-          def passes(d,stats,btc):
-              return btc==d and all(a>=b for a,b in zip(stats,thresholds[d]))
-          def candidates(f,m,first):
-              hour=supertrend(f,first,end,3600);four=supertrend(f,first,end,14400)
-              stats=features(f,first);ind=indicators(f,first)
-              for t in range(start,end,900):
-                  # t is entry open. Breakout ends at t-900. Retest ends at t.
-                  prev=range(t-2700,t-1800,60);retest=range(t-900,t,60)
-                  h=max(f[k][1] for k in prev);l=min(f[k][2] for k in prev)
-                  rh=max(m[k][1] for k in retest);rl=min(m[k][2] for k in retest)
-                  bc=m[t-960][3];rc=m[t-60][3];v=stats[t-900][1]
-                  a=hour[t//3600*3600];b=four[t//14400*14400]
-                  s=setup(h,l,bc,rh,rl,rc,v,a,b,buffer)
-                  if s:yield t,*s,v,bc,rc,ind[t-900]
-          def prepare(symbol):
-              first=(start//14400-100)*14400
-              warm=(start//86400-60)*86400
-              sym=symbol+'USDT'
-              if mode=='demo':
-                  f={t:(100,100,100,100) for t in range(warm,end,60)}
-                  f={k:v+(10,) for k,v in f.items()}
-                  for k in range(start,start+900,60):f[k]=(100,100,98,98,20)
-                  for k in range(start+900,start+1800,60):f[k]=(98,100,97,99,10)
-                  f[start+1800]=(99,99,98.5,98.6,10);f[start+1860]=(98.6,98.6,93,93,10)
-                  for i in (0,1,2):
-                      t=start+i*86400+1800
-                      f[t]=(100,100.1,99.9,100,10)
-                      f[t+60]=(100,100,94,94,10) if i!=2 else (100,103,100,103,10)
-                  m=f
-              elif mode.startswith('binance'):
-                  with pool.ThreadPoolExecutor(max_workers=2) as workers:
-                      fut=workers.submit(monthly_archive,sym,warm,end,'klines')
-                      mark=workers.submit(monthly_archive,sym,start-1800,end,'markPriceKlines') if mode=='binance_mark' else None
-                      f=fut.result()
-                      m=mark.result() if mark else f
-              elif mode=='coindcx':f=download('B-'+symbol+'_USDT',first,end);m=f
-              else:
-                  f=readfile('futures.csv');m=readfile('mark.csv') if mode=='mark' else f
-              with (tmp/sym).open('wb') as fp:
-                  for t in range(first,end,60):
-                      if t not in f or (t>=start-1800 and t not in m):raise ValueError('Missing 1m bar '+stamp(t))
-                      if t>=start:fp.write(BAR.pack(*f[t][:4],*m[t][:4]))
-              rates,status=funding(sym,start,end,mode)
-              daily=supertrend(f,warm,end,86400)
-              hits=[(*r,daily[r[0]//86400*86400]) for r in candidates(f,m,first)]
-              if mode=='demo':
-                  hits=[(start+i*86400+1800,-
+          python3 -I fast.py --combine
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: breakout-15m-v10-RESULT
+          path: results/
+          if-no-files-found: error
+          overwrite: true
+# END V10 COMPLETE
